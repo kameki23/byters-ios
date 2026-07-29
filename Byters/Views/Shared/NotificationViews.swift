@@ -3,7 +3,7 @@ import SwiftUI
 // MARK: - Notification List
 
 struct NotificationListView: View {
-    @StateObject private var notificationManager = NotificationManager.shared
+    @ObservedObject private var notificationManager = NotificationManager.shared
     @State private var isLoading = true
     @State private var errorMessage: String?
 
@@ -24,13 +24,11 @@ struct NotificationListView: View {
                 }
                 .padding()
             } else if notificationManager.notifications.isEmpty {
-                VStack(spacing: 16) {
-                    Image(systemName: "bell.slash")
-                        .font(.system(size: 48))
-                        .foregroundColor(.gray)
-                    Text("通知はありません")
-                        .foregroundColor(.gray)
-                }
+                EnhancedEmptyStateView(
+                    icon: "bell.slash",
+                    title: "通知はまだありません",
+                    message: "求人への応募やメッセージの受信時に\nここに通知が届きます"
+                )
                 .padding()
             } else {
                 List {

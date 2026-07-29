@@ -11,6 +11,8 @@ struct JobSearchView: View {
     @FocusState private var isSearchFieldFocused: Bool
     @State private var searchHistory: [String] = UserDefaults.standard.stringArray(forKey: "search_history") ?? []
     @State private var searchMode: SearchMode = .keyword
+    @State private var suggestions: [String] = []
+    @State private var suggestionsTask: Task<Void, Never>?
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     enum SearchMode: String, CaseIterable {
@@ -80,8 +82,56 @@ struct JobSearchView: View {
                     .padding(.horizontal)
                 }
 
+                // Search Suggestions
+                if isSearchFieldFocused && !searchText.isEmpty && !suggestions.isEmpty {
+                    VStack(alignment: .leading, spacing: 0) {
+                        HStack {
+                            Text("候補")
+                                .font(.subheadline)
+                                .fontWeight(.semibold)
+                                .foregroundColor(.secondary)
+                            Spacer()
+                        }
+                        .padding(.horizontal)
+                        .padding(.top, 12)
+                        .padding(.bottom, 8)
+
+                        ForEach(suggestions, id: \.self) { suggestion in
+                            Button(action: {
+                                searchText = suggestion
+                                viewModel.keyword = suggestion
+                                isSearchFieldFocused = false
+                                suggestions = []
+                                saveSearchHistory(suggestion)
+                                Task { await viewModel.search() }
+                            }) {
+                                HStack(spacing: 10) {
+                                    Image(systemName: "magnifyingglass")
+                                        .font(.subheadline)
+                                        .foregroundColor(.gray)
+                                    Text(suggestion)
+                                        .font(.subheadline)
+                                        .foregroundColor(.primary)
+                                    Spacer()
+                                    Image(systemName: "arrow.up.left")
+                                        .font(.caption)
+                                        .foregroundColor(.gray)
+                                }
+                                .padding(.horizontal)
+                                .padding(.vertical, 10)
+                            }
+                            .buttonStyle(.plain)
+
+                            Divider().padding(.leading, 44)
+                        }
+                    }
+                    .background(Color(.systemBackground))
+
+                    Spacer()
+                }
+
                 // Search History
-                if isSearchFieldFocused && searchText.isEmpty && !searchHistory.isEmpty {
+                else if isSearchFieldFocused && searchText.isEmpty && !searchHistory.isEmpty {
                     VStack(alignment: .leading, spacing: 0) {
                         HStack {
                             Text("最近の検索")
@@ -143,7 +193,7 @@ struct JobSearchView: View {
                             isActive: viewModel.selectedDateFilter == .today
                         ) {
                             viewModel.selectedDateFilter = viewModel.selectedDateFilter == .today ? nil : .today
-                            Task { await viewModel.search() }
+                            viewModel.debouncedSearch()
                         }
                         .accessibilityLabel("今日の求人で絞り込み")
                         .accessibilityAddTraits(viewModel.selectedDateFilter == .today ? .isSelected : [])
@@ -155,7 +205,7 @@ struct JobSearchView: View {
                             isActive: viewModel.selectedDateFilter == .tomorrow
                         ) {
                             viewModel.selectedDateFilter = viewModel.selectedDateFilter == .tomorrow ? nil : .tomorrow
-                            Task { await viewModel.search() }
+                            viewModel.debouncedSearch()
                         }
                         .accessibilityLabel("明日の求人で絞り込み")
                         .accessibilityAddTraits(viewModel.selectedDateFilter == .tomorrow ? .isSelected : [])
@@ -167,7 +217,7 @@ struct JobSearchView: View {
                             isActive: viewModel.selectedDateFilter == .thisWeek
                         ) {
                             viewModel.selectedDateFilter = viewModel.selectedDateFilter == .thisWeek ? nil : .thisWeek
-                            Task { await viewModel.search() }
+                            viewModel.debouncedSearch()
                         }
                         .accessibilityLabel("今週の求人で絞り込み")
                         .accessibilityAddTraits(viewModel.selectedDateFilter == .thisWeek ? .isSelected : [])
@@ -371,6 +421,24 @@ struct JobSearchView: View {
         }
         .onChange(of: searchText) { _, newValue in
             viewModel.keyword = newValue
+            // Fetch search suggestions with debounce
+            suggestionsTask?.cancel()
+            if newValue.count >= 2 {
+                suggestionsTask = Task {
+                    try? await Task.sleep(nanoseconds: 300_000_000) // 300ms debounce
+                    guard !Task.isCancelled else { return }
+                    do {
+                        let results = try await APIClient.shared.getSearchSuggestions(query: newValue)
+                        if !Task.isCancelled {
+                            await MainActor.run { suggestions = results }
+                        }
+                    } catch {
+                        await MainActor.run { suggestions = [] }
+                    }
+                }
+            } else {
+                suggestions = []
+            }
         }
     }
 
@@ -390,11 +458,7 @@ struct JobSearchView: View {
                             job: job,
                             isFavorite: viewModel.favoriteJobIds.contains(job.id),
                             onFavoriteToggle: {
-                                let generator = UIImpactFeedbackGenerator(style: .light)
-                                generator.impactOccurred()
-                                Task {
-                                    await viewModel.toggleFavorite(jobId: job.id)
-                                }
+                                viewModel.toggleFavorite(jobId: job.id)
                             }
                         )
                         .onAppear {
@@ -422,14 +486,12 @@ struct JobSearchView: View {
                             job: job,
                             isFavorite: viewModel.favoriteJobIds.contains(job.id),
                             onFavoriteToggle: {
-                                let generator = UIImpactFeedbackGenerator(style: .light)
-                                generator.impactOccurred()
-                                Task {
-                                    await viewModel.toggleFavorite(jobId: job.id)
-                                }
+                                viewModel.toggleFavorite(jobId: job.id)
                             }
                         )
                         .onAppear {
+                            // 詳細をバックグラウンドでプリフェッチ（タップ時の体感速度向上）
+                            PrefetchManager.shared.prefetchJob(jobId: job.id)
                             if job.id == viewModel.jobs.last?.id {
                                 Task { await viewModel.loadMoreJobs() }
                             }
@@ -589,6 +651,17 @@ class JobSearchViewModel: ObservableObject {
     private let pageSize = 20
     private let api = APIClient.shared
     private let locationManager = LocationManager()
+    private var searchDebounceTask: Task<Void, Never>?
+
+    /// 連続したフィルタ変更を300msでデバウンスして検索実行
+    func debouncedSearch() {
+        searchDebounceTask?.cancel()
+        searchDebounceTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard !Task.isCancelled, let self = self else { return }
+            await self.search()
+        }
+    }
 
     var hasActiveFilters: Bool {
         selectedPrefecture != nil || selectedCity != nil ||
@@ -713,10 +786,10 @@ class JobSearchViewModel: ObservableObject {
                     case .today:
                         return Calendar.current.isDate(workDate, inSameDayAs: today)
                     case .tomorrow:
-                        let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: today)!
+                        guard let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: today) else { return false }
                         return Calendar.current.isDate(workDate, inSameDayAs: tomorrow)
                     case .thisWeek:
-                        let weekEnd = Calendar.current.date(byAdding: .day, value: 7, to: today)!
+                        guard let weekEnd = Calendar.current.date(byAdding: .day, value: 7, to: today) else { return false }
                         return workDate >= today && workDate <= weekEnd
                     case .custom(let date):
                         return Calendar.current.isDate(workDate, inSameDayAs: date)
@@ -789,17 +862,34 @@ class JobSearchViewModel: ObservableObject {
         selectedDistanceFilter = nil
     }
 
-    func toggleFavorite(jobId: String) async {
-        do {
-            if favoriteJobIds.contains(jobId) {
-                _ = try await api.removeFavoriteJob(jobId: jobId)
-                favoriteJobIds.remove(jobId)
-            } else {
-                _ = try await api.addFavoriteJob(jobId: jobId)
-                favoriteJobIds.insert(jobId)
+    func toggleFavorite(jobId: String) {
+        let isFavorite = favoriteJobIds.contains(jobId)
+        // 即座にUI反映
+        if isFavorite {
+            favoriteJobIds.remove(jobId)
+        } else {
+            favoriteJobIds.insert(jobId)
+        }
+        HapticManager.impact(.light)
+
+        // バックグラウンドでAPI同期
+        Task(priority: .utility) {
+            do {
+                if isFavorite {
+                    _ = try await api.removeFavoriteJob(jobId: jobId)
+                } else {
+                    _ = try await api.addFavoriteJob(jobId: jobId)
+                }
+            } catch {
+                // ロールバック
+                await MainActor.run {
+                    if isFavorite {
+                        favoriteJobIds.insert(jobId)
+                    } else {
+                        favoriteJobIds.remove(jobId)
+                    }
+                }
             }
-        } catch {
-            errorMessage = error.localizedDescription
         }
     }
 }
@@ -873,7 +963,7 @@ struct FilterSheetView: View {
                     Picker("カテゴリ", selection: $viewModel.selectedCategory) {
                         Text("すべて").tag(nil as String?)
                         ForEach(viewModel.categories) { cat in
-                            Text(cat.name).tag(cat.name as String?)
+                            Text(cat.displayName).tag(cat.name as String?)
                         }
                     }
                 }
@@ -958,11 +1048,11 @@ struct JobMapView: View {
         let annotations = jobAnnotations
 
         // If we have job annotations, fit the region to show all of them
-        if !annotations.isEmpty {
-            var minLat = annotations[0].coordinate.latitude
-            var maxLat = annotations[0].coordinate.latitude
-            var minLng = annotations[0].coordinate.longitude
-            var maxLng = annotations[0].coordinate.longitude
+        if let first = annotations.first {
+            var minLat = first.coordinate.latitude
+            var maxLat = first.coordinate.latitude
+            var minLng = first.coordinate.longitude
+            var maxLng = first.coordinate.longitude
 
             for annotation in annotations {
                 minLat = min(minLat, annotation.coordinate.latitude)
@@ -1045,10 +1135,10 @@ struct JobMapView: View {
                             }
                         }
                     }
-                } else {
+                } else if let singleJob = item.jobs.first {
                     // Single job marker – blue circle
-                    Annotation(item.jobs[0].wageDisplay, coordinate: item.coordinate) {
-                        NavigationLink(destination: JobDetailView(jobId: item.jobs[0].id)) {
+                    Annotation(singleJob.wageDisplay, coordinate: item.coordinate) {
+                        NavigationLink(destination: JobDetailView(jobId: singleJob.id)) {
                             Image(systemName: "briefcase.fill")
                                 .foregroundColor(.white)
                                 .padding(8)

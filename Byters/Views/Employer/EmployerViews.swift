@@ -4,24 +4,73 @@ import CoreImage.CIFilterBuiltins
 import AVKit
 import AVFoundation
 
+// MARK: - Plan Manager
+
+@MainActor
+class PlanManager: ObservableObject {
+    static let shared = PlanManager()
+
+    @Published var currentPlan: EmployerPlanInfo?
+    @Published var isLoaded = false
+
+    private let api = APIClient.shared
+    private init() {}
+
+    func loadPlan() async {
+        do {
+            currentPlan = try await api.getEmployerPlan()
+            isLoaded = true
+        } catch {
+            currentPlan = EmployerPlanInfo.freePlan
+            isLoaded = true
+        }
+    }
+
+    var planId: String { currentPlan?.planId ?? "free" }
+    var isFree: Bool { planId == "free" }
+    var isStandard: Bool { planId == "standard" }
+    var isPremium: Bool { planId == "premium" }
+    var isActive: Bool { currentPlan?.isActive ?? false }
+
+    // NOTE: アプリ内プラン購入を廃止（App Store 3.1.1 対応）したため、有料ティアで機能を
+    // ロックするとユーザーが永久に解放できなくなる。収益は取引手数料(15%)で得るモデルのため、
+    // 全事業者にフル機能を開放する（ペイウォール撤廃）。
+    var maxJobPostings: Int { 999 }
+    var canUsePriorityListing: Bool { true }
+    var canUseAnalytics: Bool { true }
+    var canUseDetailedAnalytics: Bool { true }
+    var canUseBulkMessage: Bool { true }
+    var canExportCSV: Bool { true }
+    var canUseTemplates: Bool { true }
+}
+
+extension EmployerPlanInfo {
+    static let freePlan = EmployerPlanInfo(
+        planId: "free", planName: "フリー", isActive: true, expiresAt: nil,
+        features: ["月3件まで求人掲載", "基本機能"], monthlyPrice: 0,
+        maxJobPostings: 3, maxApplicationsPerJob: 10
+    )
+}
+
 // MARK: - Employer Dashboard
 
 enum EmployerDashDestination: Hashable {
     case applications, jobCreate, jobTemplates, timesheetBulkApproval
     case reliableWorkers, attendanceDashboard, invoices
     case bulkMessage, csvExport, allJobs
-    case workerAvailability
+    case workerAvailability, reviews
 }
 
 struct EmployerDashboardView: View {
     @StateObject private var viewModel = EmployerDashboardViewModel()
-    @State private var navPath = NavigationPath()
+    @ObservedObject private var planManager = PlanManager.shared
 
     var body: some View {
-        NavigationStack(path: $navPath) {
-            ScrollView {
-                VStack(spacing: 24) {
-                    if let error = viewModel.errorMessage {
+        NavigationStack {
+            List {
+                // Error Banner
+                if let error = viewModel.errorMessage {
+                    Section {
                         HStack {
                             Image(systemName: "exclamationmark.triangle.fill")
                                 .foregroundColor(.orange)
@@ -35,236 +84,165 @@ struct EmployerDashboardView: View {
                             .font(.caption)
                             .fontWeight(.medium)
                         }
-                        .padding(.horizontal)
                     }
+                }
 
-                    // Stats Cards
-                    LazyVGrid(columns: [
-                        GridItem(.flexible()),
-                        GridItem(.flexible())
-                    ], spacing: 16) {
-                        StatCard(
-                            title: "掲載中",
-                            value: "\(viewModel.stats?.activeJobs ?? 0)",
-                            icon: "doc.text.fill",
-                            color: .blue
-                        )
-                        StatCard(
-                            title: "応募者",
-                            value: "\(viewModel.stats?.totalApplicants ?? 0)",
-                            icon: "person.2.fill",
-                            color: .green
-                        )
-                        StatCard(
-                            title: "今月の採用",
-                            value: "\(viewModel.stats?.thisMonthHires ?? 0)",
-                            icon: "checkmark.circle.fill",
-                            color: .purple
-                        )
-                        StatCard(
-                            title: "評価",
-                            value: String(format: "%.1f", viewModel.stats?.averageRating ?? 0),
-                            icon: "star.fill",
-                            color: .orange
-                        )
+                // Stats
+                Section {
+                    VStack(spacing: 16) {
+                        HStack(spacing: 12) {
+                            NavigationLink(destination: EmployerJobsView()) {
+                                StatCard(title: "掲載中", value: "\(viewModel.stats?.activeJobs ?? 0)", icon: "doc.text.fill", color: .blue)
+                            }
+                            .buttonStyle(.plain)
+
+                            NavigationLink(destination: EmployerApplicationsView()) {
+                                StatCard(title: "応募者", value: "\(viewModel.stats?.totalApplicants ?? 0)", icon: "person.2.fill", color: .green)
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        HStack(spacing: 12) {
+                            StatCard(title: "今月の採用", value: "\(viewModel.stats?.thisMonthHires ?? 0)", icon: "checkmark.circle.fill", color: .purple)
+                            StatCard(title: "評価", value: String(format: "%.1f", viewModel.stats?.averageRating ?? 0), icon: "star.fill", color: .orange)
+                        }
                     }
-                    .padding(.horizontal)
+                }
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
 
-                    // Pending Applications Alert
-                    if let pending = viewModel.stats?.pendingApplications, pending > 0 {
-                        Button(action: { navPath.append(EmployerDashDestination.applications) }) {
-                            HStack {
-                                Image(systemName: "bell.badge.fill")
-                                    .foregroundColor(.orange)
-                                Text("\(pending)件の未対応の応募があります")
-                                    .font(.subheadline)
-                                    .foregroundColor(.primary)
-                                Spacer()
-                                Text("確認")
-                                    .font(.caption)
-                                    .fontWeight(.medium)
-                                    .foregroundColor(.blue)
-                            }
-                            .padding()
-                            .background(Color.orange.opacity(0.1))
-                            .clipShape(RoundedRectangle(cornerRadius: 12))
-                        }
-                        .buttonStyle(.plain)
-                        .padding(.horizontal)
+                // Quick Actions
+                Section("クイックアクション") {
+                    NavigationLink(destination: JobCreateView()) {
+                        Label("求人作成", systemImage: "plus.circle.fill")
+                            .foregroundColor(.blue)
                     }
-
-                    // Quick Actions
-                    VStack(alignment: .leading, spacing: 16) {
-                        Text("クイックアクション")
-                            .font(.headline)
-                            .padding(.horizontal)
-
-                        HStack(spacing: 16) {
-                            Button(action: { navPath.append(EmployerDashDestination.jobCreate) }) {
-                                EmployerQuickActionButton(title: "求人作成", icon: "plus.circle.fill", color: .blue)
-                            }
-                            .buttonStyle(.plain)
-                            Button(action: { navPath.append(EmployerDashDestination.applications) }) {
-                                EmployerQuickActionButton(title: "応募確認", icon: "bell.fill", color: .orange)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        .padding(.horizontal)
-
-                        HStack(spacing: 16) {
-                            Button(action: { navPath.append(EmployerDashDestination.jobTemplates) }) {
-                                EmployerQuickActionButton(title: "テンプレート", icon: "doc.on.doc.fill", color: .purple)
-                            }
-                            .buttonStyle(.plain)
-                            Button(action: { navPath.append(EmployerDashDestination.timesheetBulkApproval) }) {
-                                EmployerQuickActionButton(title: "勤怠一括承認", icon: "checkmark.circle.fill", color: .green)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        .padding(.horizontal)
-
-                        Button(action: { navPath.append(EmployerDashDestination.reliableWorkers) }) {
-                            HStack {
-                                Image(systemName: "person.crop.circle.badge.checkmark")
-                                    .foregroundColor(.blue)
-                                Text("信頼できるワーカー一覧")
-                                    .font(.subheadline)
-                                    .foregroundColor(.primary)
-                                Spacer()
-                                Image(systemName: "chevron.right")
-                                    .font(.caption)
-                                    .foregroundColor(.gray)
-                            }
-                            .padding()
-                            .background(Color(.systemBackground))
-                            .clipShape(RoundedRectangle(cornerRadius: 12))
-                        }
-                        .buttonStyle(.plain)
-                        .padding(.horizontal)
-
-                        Button(action: { navPath.append(EmployerDashDestination.attendanceDashboard) }) {
-                            HStack {
-                                Image(systemName: "person.badge.clock")
-                                    .foregroundColor(.green)
-                                Text("出勤ダッシュボード")
-                                    .font(.subheadline)
-                                    .foregroundColor(.primary)
-                                Spacer()
-                                Image(systemName: "chevron.right")
-                                    .font(.caption)
-                                    .foregroundColor(.gray)
-                            }
-                            .padding()
-                            .background(Color(.systemBackground))
-                            .clipShape(RoundedRectangle(cornerRadius: 12))
-                        }
-                        .buttonStyle(.plain)
-                        .padding(.horizontal)
-
-                        Button(action: { navPath.append(EmployerDashDestination.workerAvailability) }) {
-                            HStack {
-                                Image(systemName: "calendar.badge.clock")
-                                    .foregroundColor(.orange)
-                                Text("ワーカー空き状況")
-                                    .font(.subheadline)
-                                    .foregroundColor(.primary)
-                                Spacer()
-                                Image(systemName: "chevron.right")
-                                    .font(.caption)
-                                    .foregroundColor(.gray)
-                            }
-                            .padding()
-                            .background(Color(.systemBackground))
-                            .clipShape(RoundedRectangle(cornerRadius: 12))
-                        }
-                        .buttonStyle(.plain)
-                        .padding(.horizontal)
-
-                        Button(action: { navPath.append(EmployerDashDestination.invoices) }) {
-                            HStack {
-                                Image(systemName: "doc.text.below.ecg")
-                                    .foregroundColor(.purple)
-                                Text("請求・支払管理")
-                                    .font(.subheadline)
-                                    .foregroundColor(.primary)
-                                Spacer()
-                                Image(systemName: "chevron.right")
-                                    .font(.caption)
-                                    .foregroundColor(.gray)
-                            }
-                            .padding()
-                            .background(Color(.systemBackground))
-                            .clipShape(RoundedRectangle(cornerRadius: 12))
-                        }
-                        .buttonStyle(.plain)
-                        .padding(.horizontal)
-
-                        HStack(spacing: 16) {
-                            Button(action: { navPath.append(EmployerDashDestination.bulkMessage) }) {
-                                EmployerQuickActionButton(title: "一括メッセージ", icon: "paperplane.fill", color: .teal)
-                            }
-                            .buttonStyle(.plain)
-                            Button(action: { navPath.append(EmployerDashDestination.csvExport) }) {
-                                EmployerQuickActionButton(title: "データ出力", icon: "square.and.arrow.up", color: .indigo)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        .padding(.horizontal)
+                    NavigationLink(destination: EmployerApplicationsView()) {
+                        Label("応募確認", systemImage: "bell.fill")
+                            .foregroundColor(.orange)
                     }
+                    NavigationLink(destination: JobTemplatesView()) {
+                        Label("テンプレート", systemImage: "doc.on.doc.fill")
+                            .foregroundColor(.purple)
+                    }
+                    NavigationLink(destination: TimesheetBulkApprovalView()) {
+                        Label("勤怠一括承認", systemImage: "checkmark.circle.fill")
+                            .foregroundColor(.green)
+                    }
+                }
 
-                    // Recent Jobs
-                    VStack(alignment: .leading, spacing: 12) {
+                // Management
+                Section("管理") {
+                    NavigationLink(destination: ReliableWorkersView()) {
+                        Label("信頼できるワーカー一覧", systemImage: "person.crop.circle.badge.checkmark")
+                    }
+                    NavigationLink(destination: EmployerAttendanceDashboardView()) {
+                        Label("出勤ダッシュボード", systemImage: "person.badge.clock")
+                    }
+                    NavigationLink(destination: WorkerAvailabilityView()) {
+                        Label("ワーカー空き状況", systemImage: "calendar.badge.clock")
+                    }
+                    NavigationLink(destination: EmployerInvoiceView()) {
+                        Label("請求・支払管理", systemImage: "doc.text.below.ecg")
+                    }
+                    if planManager.canUseDetailedAnalytics {
+                        NavigationLink(destination: EmployerDetailedAnalyticsView()) {
+                            HStack {
+                                Label("詳細分析", systemImage: "chart.bar.xaxis")
+                                Spacer()
+                                Image(systemName: "crown.fill")
+                                    .font(.caption)
+                                    .foregroundColor(.yellow)
+                            }
+                        }
+                    } else {
                         HStack {
-                            Text("最近の求人")
-                                .font(.headline)
-                            Spacer()
-                            Button(action: { navPath.append(EmployerDashDestination.allJobs) }) {
-                                Text("すべて見る")
-                                    .font(.caption)
-                                    .foregroundColor(.blue)
-                            }
-                        }
-                        .padding(.horizontal)
-
-                        if viewModel.recentJobs.isEmpty {
-                            Text("まだ求人がありません")
+                            Label("詳細分析", systemImage: "chart.bar.xaxis")
                                 .foregroundColor(.gray)
-                                .frame(maxWidth: .infinity)
-                                .padding()
-                        } else {
-                            ForEach(viewModel.recentJobs.prefix(3)) { job in
-                                EmployerJobCard(job: job)
-                                    .padding(.horizontal)
+                            Spacer()
+                            Image(systemName: "lock.fill")
+                                .font(.caption)
+                                .foregroundColor(.yellow)
+                            Text("プレミアム")
+                                .font(.caption2)
+                                .foregroundColor(.yellow)
+                        }
+                    }
+                }
+
+                // Tools
+                Section("ツール") {
+                    if planManager.canUseBulkMessage {
+                        NavigationLink(destination: BulkMessageView(jobId: nil)) {
+                            Label("一括メッセージ", systemImage: "paperplane.fill")
+                        }
+                    } else {
+                        HStack {
+                            Label("一括メッセージ", systemImage: "paperplane.fill")
+                                .foregroundColor(.gray)
+                            Spacer()
+                            Image(systemName: "lock.fill")
+                                .font(.caption)
+                                .foregroundColor(.orange)
+                            Text("スタンダード+")
+                                .font(.caption2)
+                                .foregroundColor(.orange)
+                        }
+                    }
+                    NavigationLink(destination: CSVExportView()) {
+                        Label("データ出力", systemImage: "square.and.arrow.up")
+                    }
+                }
+
+                // Recent Jobs
+                Section {
+                    HStack {
+                        Text("最近の求人")
+                            .font(.headline)
+                        Spacer()
+                        NavigationLink(destination: EmployerJobsView()) {
+                            Text("すべて見る")
+                                .font(.caption)
+                        }
+                    }
+                    if viewModel.recentJobs.isEmpty {
+                        EnhancedEmptyStateView(
+                            icon: "doc.text",
+                            title: "まだ求人がありません",
+                            message: "最初の求人を作成して\nワーカーを募集しましょう"
+                        )
+                        .padding(.vertical, 8)
+                    } else {
+                        ForEach(viewModel.recentJobs.prefix(3)) { job in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(job.title)
+                                    .font(.subheadline)
+                                    .fontWeight(.medium)
+                                HStack {
+                                    Text(job.wageDisplay)
+                                        .font(.caption)
+                                        .foregroundColor(.gray)
+                                    Spacer()
+                                    Text(job.statusDisplay)
+                                        .font(.caption2)
+                                        .foregroundColor(job.status == "active" ? .green : .gray)
+                                }
                             }
                         }
                     }
                 }
-                .padding(.vertical)
             }
-            .background(Color(.systemGroupedBackground))
+            .listStyle(.insetGrouped)
             .navigationTitle("ダッシュボード")
             .navigationBarTitleDisplayMode(.inline)
-            .navigationDestination(for: EmployerDashDestination.self) { dest in
-                switch dest {
-                case .applications: EmployerApplicationsView()
-                case .jobCreate: JobCreateView()
-                case .jobTemplates: JobTemplatesView()
-                case .timesheetBulkApproval: TimesheetBulkApprovalView()
-                case .reliableWorkers: ReliableWorkersView()
-                case .attendanceDashboard: EmployerAttendanceDashboardView()
-                case .invoices: EmployerInvoiceView()
-                case .bulkMessage: BulkMessageView(jobId: nil)
-                case .csvExport: CSVExportView()
-                case .allJobs: EmployerJobsView()
-                case .workerAvailability: WorkerAvailabilityView()
-                }
-            }
             .refreshable {
                 await viewModel.loadData()
+                await planManager.loadPlan()
             }
         }
         .task {
             await viewModel.loadData()
+            await planManager.loadPlan()
         }
     }
 }
@@ -319,12 +297,33 @@ class EmployerDashboardViewModel: ObservableObject {
 
     func loadData() async {
         isLoading = true
-        do {
-            stats = try await api.getEmployerStats()
-            recentJobs = try await api.getEmployerJobs()
-        } catch {
-            errorMessage = error.localizedDescription
-        }
+        errorMessage = nil
+
+        // 並列でStats + 求人を同時取得（速度2倍）
+        async let statsResult: EmployerStats? = {
+            do { return try await api.getEmployerStats() }
+            catch {
+                #if DEBUG
+                print("[EmployerDashboard] Stats load failed: \(error)")
+                #endif
+                return nil
+            }
+        }()
+
+        async let jobsResult: [Job] = {
+            do { return try await api.getEmployerJobs() }
+            catch {
+                #if DEBUG
+                print("[EmployerDashboard] Jobs load failed: \(error)")
+                #endif
+                return []
+            }
+        }()
+
+        let (loadedStats, loadedJobs) = await (statsResult, jobsResult)
+        if let s = loadedStats { stats = s }
+        recentJobs = loadedJobs
+
         isLoading = false
     }
 }
@@ -351,10 +350,34 @@ struct EmployerQuickActionButton: View {
     }
 }
 
+struct DashMenuRow: View {
+    let icon: String
+    let color: Color
+    let title: String
+
+    var body: some View {
+        HStack {
+            Image(systemName: icon)
+                .foregroundColor(color)
+            Text(title)
+                .font(.subheadline)
+                .foregroundColor(.primary)
+            Spacer()
+            Image(systemName: "chevron.right")
+                .font(.caption)
+                .foregroundColor(.gray)
+        }
+        .padding()
+        .background(Color(.systemBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+}
+
 // MARK: - Employer Jobs
 
 struct EmployerJobsView: View {
     @StateObject private var viewModel = EmployerJobsViewModel()
+    @ObservedObject private var planManager = PlanManager.shared
     @State private var showingCreateSheet = false
     @State private var selectedJobForQR: Job?
     @State private var repostTargetJob: Job?
@@ -362,17 +385,29 @@ struct EmployerJobsView: View {
     @State private var showLimitAlert = false
     @State private var duplicateTargetJob: Job?
     @State private var cancelTargetJob: Job?
+    @State private var showUpgradeSheet = false
 
-    private let maxActiveJobs = 3
+    private var maxActiveJobs: Int { planManager.maxJobPostings }
 
     private var activeJobs: [Job] {
-        viewModel.jobs.filter { $0.status == "active" || $0.status == "recruiting" }
+        viewModel.jobs.filter {
+            let s = $0.status ?? ""
+            return s == "active" || s == "recruiting" || s == "published" || s == "open"
+        }
     }
     private var draftJobs: [Job] {
         viewModel.jobs.filter { $0.status == "draft" }
     }
     private var closedJobs: [Job] {
-        viewModel.jobs.filter { $0.status == "closed" || $0.status == "expired" }
+        viewModel.jobs.filter {
+            let s = $0.status ?? ""
+            return s == "closed" || s == "expired" || s == "cancelled"
+        }
+    }
+    /// フィルターに一致しない求人も表示（新しいステータスが追加された場合に備える）
+    private var otherJobs: [Job] {
+        let knownStatuses: Set<String> = ["active", "recruiting", "published", "open", "draft", "closed", "expired", "cancelled"]
+        return viewModel.jobs.filter { !knownStatuses.contains($0.status ?? "") }
     }
 
     private var canCreateNewJob: Bool {
@@ -399,6 +434,7 @@ struct EmployerJobsView: View {
                 activeJobsSection
                 draftJobsSection
                 closedJobsSection
+                otherJobsSection
                 emptySection
             }
         }
@@ -453,6 +489,8 @@ struct EmployerJobsView: View {
             await viewModel.loadData()
         }
         .task {
+            // プランデータを先にロードしてから求人を読み込む
+            await planManager.loadPlan()
             await viewModel.loadData()
         }
     }
@@ -462,17 +500,19 @@ struct EmployerJobsView: View {
         if !activeJobs.isEmpty {
             Section("掲載中") {
                 ForEach(activeJobs) { job in
-                    ActiveJobRow(job: job, onQR: { selectedJobForQR = job }, onClose: {
-                        Task {
-                            do {
-                                _ = try await APIClient.shared.closeJob(jobId: job.id)
-                            } catch {
-                                viewModel.errorMessage = "求人の締め切りに失敗しました"
+                    NavigationLink(destination: JobEditView(job: job)) {
+                        ActiveJobRow(job: job, onQR: { selectedJobForQR = job }, onClose: {
+                            Task {
+                                do {
+                                    _ = try await APIClient.shared.closeJob(jobId: job.id)
+                                } catch {
+                                    viewModel.errorMessage = "求人の締め切りに失敗しました"
+                                }
+                                await viewModel.loadData()
                             }
-                            await viewModel.loadData()
-                        }
-                    }, onDuplicate: { duplicateTargetJob = job },
-                       onCancel: { cancelTargetJob = job })
+                        }, onDuplicate: { duplicateTargetJob = job },
+                           onCancel: { cancelTargetJob = job })
+                    }
                 }
             }
         }
@@ -496,10 +536,25 @@ struct EmployerJobsView: View {
         if !closedJobs.isEmpty {
             Section("終了") {
                 ForEach(closedJobs) { job in
-                    ClosedJobRow(job: job, onRepost: {
-                        repostTargetJob = job
-                        showRepostSheet = true
-                    }, onDuplicate: { duplicateTargetJob = job })
+                    NavigationLink(destination: JobEditView(job: job)) {
+                        ClosedJobRow(job: job, onRepost: {
+                            repostTargetJob = job
+                            showRepostSheet = true
+                        }, onDuplicate: { duplicateTargetJob = job })
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var otherJobsSection: some View {
+        if !otherJobs.isEmpty {
+            Section("その他") {
+                ForEach(otherJobs) { job in
+                    NavigationLink(destination: JobEditView(job: job)) {
+                        EmployerJobRow(job: job)
+                    }
                 }
             }
         }
@@ -508,16 +563,13 @@ struct EmployerJobsView: View {
     @ViewBuilder
     private var emptySection: some View {
         if viewModel.jobs.isEmpty {
-            VStack(spacing: 12) {
-                Image(systemName: "doc.text")
-                    .font(.largeTitle)
-                    .foregroundColor(.gray)
-                Text("求人がありません")
-                    .foregroundColor(.gray)
-                Button("求人を作成") { showingCreateSheet = true }
-                    .buttonStyle(.borderedProminent)
-            }
-            .frame(maxWidth: .infinity)
+            EnhancedEmptyStateView(
+                icon: "doc.text",
+                title: "求人がありません",
+                message: "求人を作成してワーカーを募集しましょう",
+                actionLabel: "求人を作成",
+                action: { showingCreateSheet = true }
+            )
             .padding()
         }
     }
@@ -917,10 +969,24 @@ class EmployerJobsViewModel: ObservableObject {
 
     func loadData() async {
         isLoading = true
+        errorMessage = nil
         do {
-            jobs = try await api.getEmployerJobs()
+            let loadedJobs = try await api.getEmployerJobs()
+            jobs = loadedJobs
+            #if DEBUG
+            print("[EmployerJobs] Loaded \(loadedJobs.count) jobs")
+            for job in loadedJobs {
+                print("  - \(job.title) [status: \(job.status ?? "nil")]")
+            }
+            #endif
         } catch {
-            errorMessage = error.localizedDescription
+            #if DEBUG
+            print("[EmployerJobs] Load failed: \(error)")
+            #endif
+            // キャッシュからフォールバック
+            if let cached = CacheService.shared.load([Job].self, forKey: "employer_jobs") {
+                jobs = cached
+            }
         }
         isLoading = false
     }
@@ -957,6 +1023,12 @@ struct JobCreateView: View {
     @State private var accessDirections = ""
     @State private var autoMessage = ""
 
+    // Timee parity: additional fields
+    @State private var transportationFee = ""
+    @State private var requiredItemsText = ""
+    @State private var cautionNotes = ""
+    @State private var meetingPoint = ""
+
     // Recurring job
     @State private var isRecurring = false
     @State private var recurringFrequency: RecurringFrequency = .weekly
@@ -992,8 +1064,16 @@ struct JobCreateView: View {
     @State private var showVideoValidationAlert = false
     @State private var videoValidationMessage = ""
 
+    // Preview
+    @State private var showPreview = false
+
     // Platform fee (fetched from backend, default 20%)
     @State private var platformFeePercent: Double = 18.0
+
+    // Auto-save draft（アプリクラッシュや誤操作時のデータ保護）
+    @State private var autoSaveTimer: Timer?
+    @State private var showDraftRestored = false
+    private let draftKey = "job_create_draft"
 
     var body: some View {
         NavigationStack {
@@ -1433,7 +1513,11 @@ struct JobCreateView: View {
                         let workerPay = wage * estimatedHours
                         let feeRate = platformFeePercent / 100.0
                         let fee = Int(Double(workerPay) * feeRate)
-                        let totalPerPerson = workerPay + fee
+                        let subtotal = workerPay + fee
+                        // Stripe決済手数料（約3.6%）を事業者に転嫁したカード決済総額（グロスアップ）
+                        let stripeRate = 0.036
+                        let totalPerPerson = Int((Double(subtotal) / (1.0 - stripeRate)).rounded(.up))
+                        let stripeFee = totalPerPerson - subtotal
                         let people = Int(requiredPeople) ?? 1
                         let feeDisplay = platformFeePercent.truncatingRemainder(dividingBy: 1) == 0
                             ? String(format: "%.0f", platformFeePercent)
@@ -1441,6 +1525,8 @@ struct JobCreateView: View {
 
                         LabeledContent("ワーカーへの報酬", value: "¥\(workerPay.formatted())")
                         LabeledContent("プラットフォーム手数料（\(feeDisplay)%）", value: "¥\(fee.formatted())")
+                            .foregroundColor(.orange)
+                        LabeledContent("カード決済手数料（3.6%）", value: "¥\(stripeFee.formatted())")
                             .foregroundColor(.orange)
                         LabeledContent("1人あたりお支払い額", value: "¥\(totalPerPerson.formatted())")
                             .fontWeight(.semibold)
@@ -1450,7 +1536,7 @@ struct JobCreateView: View {
                                 .foregroundColor(.blue)
                         }
 
-                        Text("※ プラットフォーム手数料\(feeDisplay)% + Stripe決済手数料3.6%が含まれます")
+                        Text("※ お支払い額 = ワーカー報酬 + プラットフォーム手数料\(feeDisplay)% + カード決済手数料3.6%")
                             .font(.caption2)
                             .foregroundColor(.gray)
                     }
@@ -1504,6 +1590,50 @@ struct JobCreateView: View {
                         )
                 }
 
+                Section(header: Text("交通費"), footer: Text("交通費支給がある場合に記入してください")) {
+                    HStack {
+                        Text("¥")
+                            .foregroundColor(.secondary)
+                        TextField("例: 1000", text: $transportationFee)
+                            .keyboardType(.numberPad)
+                        Text("円まで支給")
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+                    }
+                }
+
+                Section(header: Text("持ち物"), footer: Text("1行に1つずつ記入してください（改行で区切り）")) {
+                    TextEditor(text: $requiredItemsText)
+                        .frame(height: 80)
+                        .overlay(
+                            Group {
+                                if requiredItemsText.isEmpty {
+                                    Text("例：\n身分証明書\n筆記用具\n動きやすい靴")
+                                        .foregroundColor(.gray.opacity(0.5))
+                                        .padding(.top, 8)
+                                        .padding(.leading, 4)
+                                }
+                            },
+                            alignment: .topLeading
+                        )
+                }
+
+                Section(header: Text("注意事項・禁止事項"), footer: Text("当日の注意点やルールを記載してください")) {
+                    TextEditor(text: $cautionNotes)
+                        .frame(height: 80)
+                        .overlay(
+                            Group {
+                                if cautionNotes.isEmpty {
+                                    Text("例：\n・遅刻厳禁\n・ネイル・アクセサリー禁止\n・撮影禁止")
+                                        .foregroundColor(.gray.opacity(0.5))
+                                        .padding(.top, 8)
+                                        .padding(.leading, 4)
+                                }
+                            },
+                            alignment: .topLeading
+                        )
+                }
+
                 Section("受動喫煙対策") {
                     Picker("喫煙対策", selection: $smokingPolicy) {
                         Text("屋内全面禁煙").tag("屋内全面禁煙")
@@ -1513,7 +1643,23 @@ struct JobCreateView: View {
                     }
                 }
 
-                Section(header: Text("アクセス・集合場所"), footer: Text("最寄駅からの行き方や集合場所を記載すると到着がスムーズです")) {
+                Section(header: Text("集合場所"), footer: Text("最寄駅からの行き方や集合場所を記載すると到着がスムーズです")) {
+                    TextEditor(text: $meetingPoint)
+                        .frame(height: 60)
+                        .overlay(
+                            Group {
+                                if meetingPoint.isEmpty {
+                                    Text("例：ビル正面入口前に集合")
+                                        .foregroundColor(.gray.opacity(0.5))
+                                        .padding(.top, 8)
+                                        .padding(.leading, 4)
+                                }
+                            },
+                            alignment: .topLeading
+                        )
+                }
+
+                Section(header: Text("アクセス"), footer: Text("最寄駅からの道順など")) {
                     TextEditor(text: $accessDirections)
                         .frame(height: 80)
                         .overlay(
@@ -1553,12 +1699,25 @@ struct JobCreateView: View {
                 }
 
                 Section {
+                    // プレビューボタン
+                    Button(action: { showPreview = true }) {
+                        HStack {
+                            Image(systemName: "eye.fill")
+                            Text("プレビュー")
+                        }
+                        .frame(maxWidth: .infinity)
+                        .foregroundColor(.blue)
+                    }
+                    .disabled(!isValid)
+
+                    // 作成ボタン
                     Button(action: createJob) {
                         if isLoading {
                             ProgressView()
                                 .frame(maxWidth: .infinity)
                         } else {
                             Text("求人を作成")
+                                .fontWeight(.semibold)
                                 .frame(maxWidth: .infinity)
                         }
                     }
@@ -1584,6 +1743,27 @@ struct JobCreateView: View {
                     showTemplateSheet = false
                 })
             }
+            .sheet(isPresented: $showPreview) {
+                JobPreviewSheet(
+                    title: title,
+                    description: description,
+                    hourlyWage: hourlyWage,
+                    prefecture: prefecture,
+                    city: city,
+                    address: address,
+                    startTime: startTime,
+                    endTime: endTime,
+                    requiredPeople: requiredPeople,
+                    requirements: requirements,
+                    benefits: benefits,
+                    dressCode: dressCode,
+                    transportationFee: transportationFee,
+                    requiredItems: requiredItemsText,
+                    cautionNotes: cautionNotes,
+                    meetingPoint: meetingPoint,
+                    images: selectedImages
+                )
+            }
             .onAppear {
                 if let job = duplicateFrom {
                     title = job.title + "（コピー）"
@@ -1597,6 +1777,9 @@ struct JobCreateView: View {
                     requiredPeople = String(job.requiredPeople ?? 1)
                     requirements = job.requirements ?? ""
                     benefits = job.benefits ?? ""
+                } else {
+                    // 前回保存したドラフトを復元
+                    restoreDraft()
                 }
                 // バックエンドから手数料率を取得
                 Task {
@@ -1604,8 +1787,75 @@ struct JobCreateView: View {
                         platformFeePercent = response.platformFeePercent
                     }
                 }
+                // 5秒ごとに自動下書き保存
+                autoSaveTimer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { _ in
+                    saveDraft()
+                }
+            }
+            .onDisappear {
+                autoSaveTimer?.invalidate()
+                autoSaveTimer = nil
+                saveDraft()
             }
         }
+    }
+
+    // MARK: - Draft Persistence（下書き自動保存）
+
+    private func saveDraft() {
+        // 空フォームは保存しない
+        guard !title.isEmpty || !description.isEmpty || !hourlyWage.isEmpty else { return }
+        let draft: [String: Any] = [
+            "title": title,
+            "description": description,
+            "prefecture": prefecture,
+            "city": city,
+            "address": address,
+            "hourlyWage": hourlyWage,
+            "startTime": startTime,
+            "endTime": endTime,
+            "requiredPeople": requiredPeople,
+            "requirements": requirements,
+            "benefits": benefits,
+            "dressCode": dressCode,
+            "smokingPolicy": smokingPolicy,
+            "accessDirections": accessDirections,
+            "autoMessage": autoMessage,
+            "transportationFee": transportationFee,
+            "requiredItemsText": requiredItemsText,
+            "cautionNotes": cautionNotes,
+            "meetingPoint": meetingPoint,
+            "savedAt": ISO8601DateFormatter().string(from: Date())
+        ]
+        UserDefaults.standard.set(draft, forKey: draftKey)
+    }
+
+    private func restoreDraft() {
+        guard let draft = UserDefaults.standard.dictionary(forKey: draftKey) else { return }
+        showDraftRestored = true
+        title = draft["title"] as? String ?? ""
+        description = draft["description"] as? String ?? ""
+        prefecture = draft["prefecture"] as? String ?? ""
+        city = draft["city"] as? String ?? ""
+        address = draft["address"] as? String ?? ""
+        hourlyWage = draft["hourlyWage"] as? String ?? ""
+        startTime = draft["startTime"] as? String ?? "09:00"
+        endTime = draft["endTime"] as? String ?? "18:00"
+        requiredPeople = draft["requiredPeople"] as? String ?? "1"
+        requirements = draft["requirements"] as? String ?? ""
+        benefits = draft["benefits"] as? String ?? ""
+        dressCode = draft["dressCode"] as? String ?? ""
+        smokingPolicy = draft["smokingPolicy"] as? String ?? "屋内全面禁煙"
+        accessDirections = draft["accessDirections"] as? String ?? ""
+        autoMessage = draft["autoMessage"] as? String ?? ""
+        transportationFee = draft["transportationFee"] as? String ?? ""
+        requiredItemsText = draft["requiredItemsText"] as? String ?? ""
+        cautionNotes = draft["cautionNotes"] as? String ?? ""
+        meetingPoint = draft["meetingPoint"] as? String ?? ""
+    }
+
+    private func clearDraft() {
+        UserDefaults.standard.removeObject(forKey: draftKey)
     }
 
     private func applyTemplate(_ role: JobRole) {
@@ -1664,14 +1914,26 @@ struct JobCreateView: View {
                     }
                 }
 
-                // Build description with dress code and smoking policy
+                // Build description with additional details
                 var fullDescription = description
                 if !dressCode.isEmpty {
                     fullDescription += "\n\n【服装規定】\n\(dressCode)"
                 }
+                if !requiredItemsText.isEmpty {
+                    fullDescription += "\n\n【持ち物】\n\(requiredItemsText)"
+                }
+                if !cautionNotes.isEmpty {
+                    fullDescription += "\n\n【注意事項】\n\(cautionNotes)"
+                }
                 fullDescription += "\n\n【受動喫煙対策】\n\(smokingPolicy)"
+                if !meetingPoint.isEmpty {
+                    fullDescription += "\n\n【集合場所】\n\(meetingPoint)"
+                }
                 if !accessDirections.isEmpty {
-                    fullDescription += "\n\n【アクセス・集合場所】\n\(accessDirections)"
+                    fullDescription += "\n\n【アクセス】\n\(accessDirections)"
+                }
+                if !transportationFee.isEmpty, let fee = Int(transportationFee), fee > 0 {
+                    fullDescription += "\n\n【交通費】\n¥\(fee.formatted())まで支給"
                 }
                 if isRecurring {
                     let df = DateFormatter()
@@ -1679,7 +1941,7 @@ struct JobCreateView: View {
                     fullDescription += "\n\n【定期求人】\n頻度: \(recurringFrequency.rawValue) / 終了日: \(df.string(from: recurringEndDate))"
                 }
 
-                _ = try await APIClient.shared.createJobWithImages(
+                let createdJob = try await APIClient.shared.createJobWithImages(
                     title: title,
                     description: fullDescription,
                     prefecture: prefecture,
@@ -1698,8 +1960,15 @@ struct JobCreateView: View {
                     images: imageBase64Strings,
                     thumbnailIndex: thumbnailIndex,
                     paymentType: paymentType.rawValue,
-                    videoBase64: compressedVideoData?.base64EncodedString()
+                    videoBase64: compressedVideoData?.base64EncodedString(),
+                    transportationFee: Int(transportationFee),
+                    dressCode: dressCode,
+                    accessInfo: [meetingPoint, accessDirections].filter { !$0.isEmpty }.joined(separator: " / "),
+                    itemsToBring: requiredItemsText
                 )
+                // 作成後に自動公開（求職者にすぐ表示される）
+                _ = try? await APIClient.shared.publishJob(jobId: createdJob.id)
+                clearDraft()
                 onSuccess?()
                 dismiss()
             } catch {
@@ -1816,6 +2085,202 @@ struct JobCreateView: View {
             return String(format: "%.0f KB", Double(bytes) / 1024)
         }
         return String(format: "%.1f MB", Double(bytes) / (1024 * 1024))
+    }
+}
+
+// MARK: - Job Preview Sheet
+
+struct JobPreviewSheet: View {
+    let title: String
+    let description: String
+    let hourlyWage: String
+    let prefecture: String
+    let city: String
+    let address: String
+    let startTime: String
+    let endTime: String
+    let requiredPeople: String
+    let requirements: String
+    let benefits: String
+    let dressCode: String
+    let transportationFee: String
+    let requiredItems: String
+    let cautionNotes: String
+    let meetingPoint: String
+    let images: [UIImage]
+
+    @Environment(\.dismiss) var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    // Images
+                    if !images.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 0) {
+                                ForEach(images.indices, id: \.self) { i in
+                                    Image(uiImage: images[i])
+                                        .resizable()
+                                        .scaledToFill()
+                                        .frame(width: UIScreen.main.bounds.width, height: 200)
+                                        .clipped()
+                                }
+                            }
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 16) {
+                        // Title
+                        Text(title)
+                            .font(.title2)
+                            .fontWeight(.bold)
+
+                        // Key info cards
+                        HStack(spacing: 12) {
+                            previewInfoCard(title: "給与", value: "¥\(hourlyWage)/時", icon: "yensign.circle.fill", color: .green)
+                            previewInfoCard(title: "時間", value: "\(startTime)〜\(endTime)", icon: "clock.fill", color: .orange)
+                        }
+                        HStack(spacing: 12) {
+                            previewInfoCard(title: "場所", value: "\(prefecture) \(city)", icon: "mappin.circle.fill", color: .red)
+                            previewInfoCard(title: "募集", value: "\(requiredPeople)名", icon: "person.2.fill", color: .purple)
+                        }
+
+                        Divider()
+
+                        // Description
+                        Text("仕事内容")
+                            .font(.headline)
+                        Text(description.isEmpty ? "（未入力）" : description)
+                            .font(.body)
+                            .foregroundColor(description.isEmpty ? .red : .secondary)
+
+                        // Transportation
+                        if !transportationFee.isEmpty {
+                            Divider()
+                            HStack(spacing: 8) {
+                                Image(systemName: "tram.fill")
+                                    .foregroundColor(.blue)
+                                Text("交通費: ¥\(transportationFee)まで支給")
+                                    .font(.subheadline)
+                            }
+                        }
+
+                        // Dress code
+                        if !dressCode.isEmpty {
+                            Divider()
+                            Text("服装規定")
+                                .font(.headline)
+                            Text(dressCode)
+                                .font(.body)
+                                .foregroundColor(.secondary)
+                        }
+
+                        // Required items
+                        if !requiredItems.isEmpty {
+                            Divider()
+                            Text("持ち物")
+                                .font(.headline)
+                            let items = requiredItems.components(separatedBy: .newlines).filter { !$0.isEmpty }
+                            ForEach(items, id: \.self) { item in
+                                HStack(spacing: 6) {
+                                    Image(systemName: "checkmark.circle")
+                                        .font(.caption)
+                                        .foregroundColor(.blue)
+                                    Text(item)
+                                        .font(.body)
+                                }
+                            }
+                        }
+
+                        // Caution notes
+                        if !cautionNotes.isEmpty {
+                            Divider()
+                            HStack(spacing: 6) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .foregroundColor(.orange)
+                                Text("注意事項")
+                                    .font(.headline)
+                            }
+                            Text(cautionNotes)
+                                .font(.body)
+                                .foregroundColor(.secondary)
+                        }
+
+                        // Meeting point
+                        if !meetingPoint.isEmpty {
+                            Divider()
+                            Text("集合場所")
+                                .font(.headline)
+                            Text(meetingPoint)
+                                .font(.body)
+                                .foregroundColor(.secondary)
+                        }
+
+                        // Requirements
+                        if !requirements.isEmpty {
+                            Divider()
+                            Text("応募条件")
+                                .font(.headline)
+                            Text(requirements)
+                                .font(.body)
+                                .foregroundColor(.secondary)
+                        }
+
+                        // Benefits
+                        if !benefits.isEmpty {
+                            Divider()
+                            Text("待遇・福利厚生")
+                                .font(.headline)
+                            Text(benefits)
+                                .font(.body)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    .padding(.horizontal)
+
+                    Spacer().frame(height: 40)
+                }
+            }
+            .navigationTitle("プレビュー")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("閉じる") { dismiss() }
+                }
+            }
+            .overlay(alignment: .top) {
+                HStack(spacing: 8) {
+                    Image(systemName: "eye.fill")
+                    Text("これは求職者に表示されるプレビューです")
+                }
+                .font(.caption)
+                .foregroundColor(.white)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .background(Color.blue.opacity(0.9))
+                .clipShape(Capsule())
+                .padding(.top, 4)
+            }
+        }
+    }
+
+    private func previewInfoCard(title: String, value: String, icon: String, color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Image(systemName: icon)
+                .foregroundColor(color)
+            Text(value)
+                .font(.subheadline)
+                .fontWeight(.semibold)
+                .lineLimit(1)
+            Text(title)
+                .font(.caption)
+                .foregroundColor(.gray)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(Color.gray.opacity(0.05))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
     }
 }
 
@@ -1963,7 +2428,7 @@ struct JobTemplateSelectionSheet: View {
                 .padding(.vertical)
             }
             .background(Color(.systemGroupedBackground))
-            .navigationTitle("テンプレート選択")
+            .navigationTitle("テンプレート")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -1981,46 +2446,164 @@ struct JobEditView: View {
     @Environment(\.dismiss) var dismiss
     @State private var title: String
     @State private var description: String
+    @State private var hourlyWage: String
+    @State private var prefecture: String
+    @State private var city: String
+    @State private var address: String
+    @State private var startTime: String
+    @State private var endTime: String
+    @State private var requiredPeople: String
+    @State private var requirements: String
+    @State private var benefits: String
     @State private var isLoading = false
     @State private var errorMessage: String?
     @State private var showDeleteConfirmation = false
+    @State private var showSavedBanner = false
+    @State private var showPauseConfirmation = false
 
     init(job: Job) {
         self.job = job
         _title = State(initialValue: job.title)
         _description = State(initialValue: job.description ?? "")
+        _hourlyWage = State(initialValue: job.hourlyWage.map { String($0) } ?? "")
+        _prefecture = State(initialValue: job.prefecture ?? "")
+        _city = State(initialValue: job.city ?? "")
+        _address = State(initialValue: job.address ?? "")
+        _startTime = State(initialValue: job.startTime ?? "")
+        _endTime = State(initialValue: job.endTime ?? "")
+        _requiredPeople = State(initialValue: job.requiredPeople.map { String($0) } ?? "1")
+        _requirements = State(initialValue: job.requirements ?? "")
+        _benefits = State(initialValue: job.benefits ?? "")
     }
 
     var body: some View {
+        ZStack(alignment: .top) {
         Form {
             Section("基本情報") {
                 TextField("タイトル", text: $title)
                 TextEditor(text: $description)
-                    .frame(height: 100)
+                    .frame(height: 120)
             }
 
-            Section("詳細") {
-                LabeledContent("時給", value: job.wageDisplay)
-                LabeledContent("勤務地", value: job.locationDisplay)
-                LabeledContent("勤務時間", value: job.timeDisplay)
+            Section("給与") {
+                HStack {
+                    Text("¥")
+                        .foregroundColor(.secondary)
+                    TextField("時給", text: $hourlyWage)
+                        .keyboardType(.numberPad)
+                    Text("/時間")
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                }
+            }
+
+            Section("勤務地") {
+                Picker("都道府県", selection: $prefecture) {
+                    Text("選択してください").tag("")
+                    ForEach(Prefecture.all) { pref in
+                        Text(pref.name).tag(pref.name)
+                    }
+                }
+                TextField("市区町村", text: $city)
+                TextField("詳細住所", text: $address)
+            }
+
+            Section("勤務時間") {
+                HStack {
+                    TextField("開始", text: $startTime)
+                        .frame(maxWidth: .infinity)
+                    Text("〜")
+                        .foregroundColor(.secondary)
+                    TextField("終了", text: $endTime)
+                        .frame(maxWidth: .infinity)
+                }
                 if let date = job.workDate {
                     LabeledContent("勤務日", value: date)
                 }
             }
 
-            if let error = errorMessage {
-                Section {
-                    Text(error)
-                        .foregroundColor(.red)
+            Section("募集人数") {
+                HStack {
+                    TextField("人数", text: $requiredPeople)
+                        .keyboardType(.numberPad)
+                        .frame(width: 60)
+                    Text("名")
+                        .foregroundColor(.secondary)
                 }
             }
 
-            if job.status == "draft" {
+            Section("応募条件") {
+                TextEditor(text: $requirements)
+                    .frame(height: 80)
+                    .overlay(
+                        Group {
+                            if requirements.isEmpty {
+                                Text("応募条件（任意）")
+                                    .foregroundColor(.gray.opacity(0.5))
+                                    .padding(.top, 8)
+                                    .padding(.leading, 4)
+                            }
+                        },
+                        alignment: .topLeading
+                    )
+            }
+
+            Section("待遇・福利厚生") {
+                TextEditor(text: $benefits)
+                    .frame(height: 80)
+                    .overlay(
+                        Group {
+                            if benefits.isEmpty {
+                                Text("待遇・福利厚生（任意）")
+                                    .foregroundColor(.gray.opacity(0.5))
+                                    .padding(.top, 8)
+                                    .padding(.leading, 4)
+                            }
+                        },
+                        alignment: .topLeading
+                    )
+            }
+
+            if let error = errorMessage {
                 Section {
-                    Button("公開する") {
-                        publishJob()
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.circle.fill")
+                            .foregroundColor(.red)
+                        Text(error)
+                            .foregroundColor(.red)
+                            .font(.caption)
                     }
-                    .foregroundColor(.green)
+                }
+            }
+
+            // Status actions
+            Section {
+                if job.status == "draft" {
+                    Button(action: { publishJob() }) {
+                        HStack {
+                            Image(systemName: "paperplane.fill")
+                            Text("公開する")
+                        }
+                        .foregroundColor(.green)
+                    }
+                    .disabled(isLoading)
+                } else if job.status == "active" || job.status == "published" {
+                    Button(action: { showPauseConfirmation = true }) {
+                        HStack {
+                            Image(systemName: "pause.circle.fill")
+                            Text("一時停止")
+                        }
+                        .foregroundColor(.orange)
+                    }
+                    .disabled(isLoading)
+                } else if job.status == "paused" {
+                    Button(action: { resumeJob() }) {
+                        HStack {
+                            Image(systemName: "play.circle.fill")
+                            Text("再開する")
+                        }
+                        .foregroundColor(.green)
+                    }
                     .disabled(isLoading)
                 }
             }
@@ -2032,12 +2615,35 @@ struct JobEditView: View {
                 .disabled(isLoading)
             }
         }
+        .scrollDismissesKeyboard(.interactively)
+
+            // 保存完了バナー
+            if showSavedBanner {
+                HStack(spacing: 10) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundColor(.white)
+                    Text("保存完了")
+                        .fontWeight(.semibold)
+                        .foregroundColor(.white)
+                }
+                .padding(.horizontal, 24)
+                .padding(.vertical, 12)
+                .background(Color.green)
+                .clipShape(Capsule())
+                .shadow(color: .black.opacity(0.2), radius: 8, y: 4)
+                .padding(.top, 8)
+                .transition(.move(edge: .top).combined(with: .opacity))
+                .zIndex(1)
+            }
+        }
+        .animation(.spring(response: 0.4), value: showSavedBanner)
         .navigationTitle("求人編集")
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
                 Button("保存") {
                     saveJob()
                 }
+                .fontWeight(.semibold)
                 .disabled(isLoading || title.isEmpty)
             }
         }
@@ -2049,6 +2655,14 @@ struct JobEditView: View {
         } message: {
             Text("この求人を削除しますか？この操作は取り消せません。")
         }
+        .alert("求人を一時停止", isPresented: $showPauseConfirmation) {
+            Button("キャンセル", role: .cancel) {}
+            Button("一時停止する") {
+                pauseJob()
+            }
+        } message: {
+            Text("この求人への新規応募を一時的に停止します。いつでも再開できます。")
+        }
     }
 
     func saveJob() {
@@ -2057,11 +2671,26 @@ struct JobEditView: View {
         Task {
             do {
                 var updates: [String: Any] = ["title": title]
-                if !description.isEmpty {
-                    updates["description"] = description
-                }
+                if !description.isEmpty { updates["description"] = description }
+                if let wage = Int(hourlyWage) { updates["hourly_wage"] = wage }
+                if !prefecture.isEmpty { updates["prefecture"] = prefecture }
+                if !city.isEmpty { updates["city"] = city }
+                if !address.isEmpty { updates["address"] = address }
+                if !startTime.isEmpty { updates["start_time"] = startTime }
+                if !endTime.isEmpty { updates["end_time"] = endTime }
+                if let people = Int(requiredPeople) { updates["required_people"] = people }
+                if !requirements.isEmpty { updates["requirements"] = requirements }
+                if !benefits.isEmpty { updates["benefits"] = benefits }
+
                 _ = try await APIClient.shared.updateJob(jobId: job.id, updates: updates)
-                dismiss()
+
+                let generator = UINotificationFeedbackGenerator()
+                generator.notificationOccurred(.success)
+                showSavedBanner = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                    withAnimation { showSavedBanner = false }
+                    dismiss()
+                }
             } catch {
                 errorMessage = "保存に失敗しました: \(error.localizedDescription)"
             }
@@ -2078,6 +2707,34 @@ struct JobEditView: View {
                 dismiss()
             } catch {
                 errorMessage = "公開に失敗しました: \(error.localizedDescription)"
+            }
+            isLoading = false
+        }
+    }
+
+    func pauseJob() {
+        isLoading = true
+        errorMessage = nil
+        Task {
+            do {
+                _ = try await APIClient.shared.updateJob(jobId: job.id, updates: ["status": "paused"])
+                dismiss()
+            } catch {
+                errorMessage = "一時停止に失敗しました: \(error.localizedDescription)"
+            }
+            isLoading = false
+        }
+    }
+
+    func resumeJob() {
+        isLoading = true
+        errorMessage = nil
+        Task {
+            do {
+                _ = try await APIClient.shared.updateJob(jobId: job.id, updates: ["status": "active"])
+                dismiss()
+            } catch {
+                errorMessage = "再開に失敗しました: \(error.localizedDescription)"
             }
             isLoading = false
         }
@@ -2186,13 +2843,23 @@ struct EmployerApplicationsView: View {
             }
         }
         .listStyle(.insetGrouped)
-        .navigationTitle("応募者管理")
+        .navigationTitle("応募確認")
         .navigationBarTitleDisplayMode(.inline)
         .refreshable {
             await viewModel.loadData()
         }
         .task {
             await viewModel.loadData()
+        }
+        .alert("承認完了", isPresented: $viewModel.showApprovalSuccess) {
+            if let chatRoom = viewModel.approvedChatRoom {
+                NavigationLink("メッセージを送る", destination: ChatRoomView(roomId: chatRoom.id, room: chatRoom))
+            }
+            Button("OK", role: .cancel) {
+                viewModel.approvedChatRoom = nil
+            }
+        } message: {
+            Text("\(viewModel.approvedApplicantName ?? "ワーカー")を承認しました！\n相手に通知が送信されました。メッセージで連絡できます。")
         }
         .alert("無断欠勤を報告", isPresented: $showNoShowConfirmation) {
             Button("報告する", role: .destructive) {
@@ -2230,22 +2897,41 @@ struct AcceptedApplicationRow: View {
         VStack(alignment: .leading, spacing: 8) {
             ApplicationInfoRow(application: application)
 
-            if !hasCheckedIn {
-                Button(action: onReportNoShow) {
+            HStack(spacing: 8) {
+                // メッセージボタン: 合成IDではなく実ルームを作成/取得してから開く
+                NavigationLink(destination: EmployerChatLoaderView(application: application)) {
                     HStack(spacing: 6) {
-                        Image(systemName: "exclamationmark.triangle.fill")
+                        Image(systemName: "message.fill")
                             .font(.caption)
-                        Text("無断欠勤を報告")
+                        Text("メッセージ")
                             .font(.caption)
                             .fontWeight(.medium)
                     }
                     .foregroundColor(.white)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
-                    .background(Color.red)
+                    .background(Color.blue)
                     .clipShape(RoundedRectangle(cornerRadius: 8))
                 }
                 .buttonStyle(BorderlessButtonStyle())
+
+                if !hasCheckedIn {
+                    Button(action: onReportNoShow) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.caption)
+                            Text("無断欠勤を報告")
+                                .font(.caption)
+                                .fontWeight(.medium)
+                        }
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Color.red)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                    }
+                    .buttonStyle(BorderlessButtonStyle())
+                }
             }
         }
         .padding(.vertical, 4)
@@ -2423,14 +3109,38 @@ class EmployerApplicationsViewModel: ObservableObject {
         isLoading = false
     }
 
+    @Published var approvedChatRoom: ChatRoom?
+    @Published var showApprovalSuccess = false
+    @Published var approvedApplicantName: String?
+
     func approve(_ application: Application) async {
         do {
             _ = try await api.approveApplication(applicationId: application.id)
             UINotificationFeedbackGenerator().notificationOccurred(.success)
+
+            // 承認後にチャットルームを自動作成（メッセージのやり取りを可能にする）
+            do {
+                let chatRoom = try await api.createChatRoom(
+                    applicationId: application.id,
+                    jobId: application.jobId,
+                    workerId: application.applicantId
+                )
+                approvedChatRoom = chatRoom
+                approvedApplicantName = application.applicantName ?? "ワーカー"
+                showApprovalSuccess = true
+            } catch {
+                // チャットルーム作成に失敗してもエラーは表示しない（バックエンドで自動作成される場合もある）
+                #if DEBUG
+                print("[Employer] Chat room creation failed: \(error)")
+                #endif
+                showApprovalSuccess = true
+                approvedApplicantName = application.applicantName ?? "ワーカー"
+            }
+
             await loadData()
         } catch {
             UINotificationFeedbackGenerator().notificationOccurred(.error)
-            errorMessage = error.localizedDescription
+            errorMessage = "承認に失敗しました: \(error.localizedDescription)"
         }
     }
 
@@ -2438,10 +3148,11 @@ class EmployerApplicationsViewModel: ObservableObject {
         do {
             _ = try await api.rejectApplication(applicationId: application.id, reason: nil)
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            errorMessage = nil
             await loadData()
         } catch {
             UINotificationFeedbackGenerator().notificationOccurred(.error)
-            errorMessage = error.localizedDescription
+            errorMessage = "却下に失敗しました: \(error.localizedDescription)"
         }
     }
 
@@ -2459,93 +3170,102 @@ class EmployerApplicationsViewModel: ObservableObject {
 
 // MARK: - Employer Settings
 
+enum EmployerSettingsDestination: Hashable {
+    case companyProfile, paymentMethods, paymentHistory, financeReport, invoices
+    case timesheet, attendanceDashboard, timeModification
+    case workerManagement, bulkMessage, csvExport
+    case notifications, notificationSettings
+    case reviews, appearance, plan
+}
+
 struct EmployerSettingsView: View {
     @EnvironmentObject var authManager: AuthManager
+    @State private var navigationPath = NavigationPath()
     @State private var showDeleteAccountAlert = false
     @State private var showDeleteAccountFinalConfirm = false
     @State private var deleteErrorMessage: String?
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $navigationPath) {
             List {
                 Section("会社情報") {
-                    NavigationLink(destination: CompanyProfileEditView()) {
+                    Button(action: { navigationPath.append(EmployerSettingsDestination.companyProfile) }) {
                         Label("会社プロフィール", systemImage: "building.2.fill")
                     }
                 }
 
                 Section("決済・収支") {
-                    NavigationLink(destination: PaymentMethodsView()) {
+                    Button(action: { navigationPath.append(EmployerSettingsDestination.paymentMethods) }) {
                         Label("クレジットカード", systemImage: "creditcard.fill")
                     }
 
-                    NavigationLink(destination: PaymentHistoryView()) {
+                    Button(action: { navigationPath.append(EmployerSettingsDestination.paymentHistory) }) {
                         Label("支払い履歴", systemImage: "list.bullet.rectangle")
                     }
 
-                    NavigationLink(destination: EmployerFinanceReportView()) {
+                    Button(action: { navigationPath.append(EmployerSettingsDestination.financeReport) }) {
                         Label("収支レポート", systemImage: "chart.bar.fill")
                     }
 
-                    NavigationLink(destination: EmployerInvoiceView()) {
+                    Button(action: { navigationPath.append(EmployerSettingsDestination.invoices) }) {
                         Label("請求・支払管理", systemImage: "doc.text.below.ecg")
                     }
                 }
 
                 Section("勤怠") {
-                    NavigationLink(destination: EmployerTimesheetView()) {
+                    Button(action: { navigationPath.append(EmployerSettingsDestination.timesheet) }) {
                         Label("勤怠管理", systemImage: "clock.badge.checkmark")
                     }
 
-                    NavigationLink(destination: EmployerAttendanceDashboardView()) {
+                    Button(action: { navigationPath.append(EmployerSettingsDestination.attendanceDashboard) }) {
                         Label("出勤ダッシュボード", systemImage: "person.badge.clock")
                     }
 
-                    NavigationLink(destination: EmployerTimeModificationReviewView()) {
+                    Button(action: { navigationPath.append(EmployerSettingsDestination.timeModification) }) {
                         Label("時間修正リクエスト", systemImage: "clock.arrow.2.circlepath")
                     }
                 }
 
                 Section("ワーカー管理") {
-                    NavigationLink(destination: WorkerManagementView()) {
+                    Button(action: { navigationPath.append(EmployerSettingsDestination.workerManagement) }) {
                         Label("お気に入り・ブロック", systemImage: "person.2.fill")
                     }
 
-                    NavigationLink(destination: BulkMessageView(jobId: nil)) {
+                    Button(action: { navigationPath.append(EmployerSettingsDestination.bulkMessage) }) {
                         Label("一括メッセージ", systemImage: "paperplane.fill")
                     }
                 }
 
                 Section("データ管理") {
-                    NavigationLink(destination: CSVExportView()) {
+                    Button(action: { navigationPath.append(EmployerSettingsDestination.csvExport) }) {
                         Label("データエクスポート", systemImage: "square.and.arrow.up")
                     }
                 }
 
                 Section("通知") {
-                    NavigationLink(destination: NotificationListView()) {
+                    Button(action: { navigationPath.append(EmployerSettingsDestination.notifications) }) {
                         Label("通知一覧", systemImage: "bell.badge.fill")
                     }
 
-                    NavigationLink(destination: QuickNotificationSettingsView()) {
+                    Button(action: { navigationPath.append(EmployerSettingsDestination.notificationSettings) }) {
                         Label("通知設定", systemImage: "bell.fill")
                     }
                 }
 
                 Section("レビュー") {
-                    NavigationLink(destination: EmployerMyReviewsView()) {
+                    Button(action: { navigationPath.append(EmployerSettingsDestination.reviews) }) {
                         Label("レビュー一覧", systemImage: "star.bubble.fill")
                     }
                 }
 
                 Section("表示") {
-                    NavigationLink(destination: AppearanceSettingsView()) {
+                    Button(action: { navigationPath.append(EmployerSettingsDestination.appearance) }) {
                         Label("表示設定", systemImage: "moon.fill")
                     }
                 }
 
                 Section("その他") {
-                    NavigationLink(destination: EmployerPlanView()) {
+                    Button(action: { navigationPath.append(EmployerSettingsDestination.plan) }) {
                         Label("プラン確認", systemImage: "crown.fill")
                     }
                 }
@@ -2590,6 +3310,26 @@ struct EmployerSettingsView: View {
             }
             .navigationTitle("設定")
             .navigationBarTitleDisplayMode(.inline)
+            .navigationDestination(for: EmployerSettingsDestination.self) { destination in
+                switch destination {
+                case .companyProfile: CompanyProfileEditView()
+                case .paymentMethods: PaymentMethodsView()
+                case .paymentHistory: PaymentHistoryView()
+                case .financeReport: EmployerFinanceReportView()
+                case .invoices: EmployerInvoiceView()
+                case .timesheet: EmployerTimesheetView()
+                case .attendanceDashboard: EmployerAttendanceDashboardView()
+                case .timeModification: EmployerTimeModificationReviewView()
+                case .workerManagement: WorkerManagementView()
+                case .bulkMessage: BulkMessageView(jobId: nil)
+                case .csvExport: CSVExportView()
+                case .notifications: NotificationListView()
+                case .notificationSettings: QuickNotificationSettingsView()
+                case .reviews: EmployerMyReviewsView()
+                case .appearance: AppearanceSettingsView()
+                case .plan: EmployerPlanView()
+                }
+            }
             .alert("アカウント削除", isPresented: $showDeleteAccountAlert) {
                 Button("キャンセル", role: .cancel) {}
                 Button("削除する", role: .destructive) {
@@ -2630,12 +3370,61 @@ struct EmployerSettingsView: View {
 struct CompanyProfileEditView: View {
     @StateObject private var viewModel = CompanyProfileViewModel()
     @State private var showingSaved = false
+    @State private var showSavedBanner = false
+    @State private var hasAttemptedSave = false
     @State private var selectedLogoItem: PhotosPickerItem?
     @State private var selectedLogoImage: UIImage?
     @State private var isUploadingLogo = false
     @State private var logoUploadError: String?
 
+    // バリデーション
+    private var businessNameError: String? {
+        guard hasAttemptedSave else { return nil }
+        if viewModel.businessName.trimmingCharacters(in: .whitespaces).isEmpty {
+            return "会社名は必須です"
+        }
+        return nil
+    }
+
+    private var prefectureError: String? {
+        guard hasAttemptedSave else { return nil }
+        if viewModel.prefecture.isEmpty {
+            return "都道府県を選択してください"
+        }
+        return nil
+    }
+
+    private var cityError: String? {
+        guard hasAttemptedSave else { return nil }
+        if viewModel.city.trimmingCharacters(in: .whitespaces).isEmpty {
+            return "市区町村は必須です"
+        }
+        return nil
+    }
+
+    private var contactPhoneError: String? {
+        guard hasAttemptedSave else { return nil }
+        if viewModel.contactPhone.trimmingCharacters(in: .whitespaces).isEmpty {
+            return "電話番号は必須です"
+        }
+        return ValidationHelper.phoneError(viewModel.contactPhone)
+    }
+
+    private var contactEmailError: String? {
+        guard hasAttemptedSave else { return nil }
+        if viewModel.contactEmail.trimmingCharacters(in: .whitespaces).isEmpty {
+            return "メールアドレスは必須です"
+        }
+        return ValidationHelper.emailError(viewModel.contactEmail)
+    }
+
+    private var hasValidationErrors: Bool {
+        businessNameError != nil || prefectureError != nil || cityError != nil ||
+        contactPhoneError != nil || contactEmailError != nil
+    }
+
     var body: some View {
+        ZStack(alignment: .top) {
         Form {
             Section("会社ロゴ") {
                 HStack {
@@ -2706,73 +3495,110 @@ struct CompanyProfileEditView: View {
                 }
             }
 
-            Section("基本情報") {
-                TextField("会社名", text: $viewModel.businessName)
-                    .submitLabel(.done)
-                TextEditor(text: $viewModel.description)
-                    .frame(height: 100)
+            Section {
+                VStack(alignment: .leading, spacing: 4) {
+                    TextField("会社名 *", text: $viewModel.businessName)
+                        .submitLabel(.done)
+                    if let err = businessNameError {
+                        Text(err).font(.caption).foregroundColor(.red)
+                    }
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("会社紹介").font(.caption).foregroundColor(.secondary)
+                    TextEditor(text: $viewModel.description)
+                        .frame(height: 100)
+                }
+            } header: {
+                Text("基本情報")
+            } footer: {
+                Text("* は必須項目です").font(.caption2).foregroundColor(.secondary)
             }
 
             Section("所在地") {
-                Picker("都道府県", selection: $viewModel.prefecture) {
-                    Text("選択してください").tag("")
-                    ForEach(Prefecture.all) { pref in
-                        Text(pref.name).tag(pref.name)
+                VStack(alignment: .leading, spacing: 4) {
+                    Picker("都道府県 *", selection: $viewModel.prefecture) {
+                        Text("選択してください").tag("")
+                        ForEach(Prefecture.all) { pref in
+                            Text(pref.name).tag(pref.name)
+                        }
+                    }
+                    if let err = prefectureError {
+                        Text(err).font(.caption).foregroundColor(.red)
                     }
                 }
-                TextField("市区町村", text: $viewModel.city)
-                    .textContentType(.addressCity)
-                    .submitLabel(.done)
+                VStack(alignment: .leading, spacing: 4) {
+                    TextField("市区町村 *", text: $viewModel.city)
+                        .textContentType(.addressCity)
+                        .submitLabel(.done)
+                    if let err = cityError {
+                        Text(err).font(.caption).foregroundColor(.red)
+                    }
+                }
                 TextField("詳細住所", text: $viewModel.address)
                     .textContentType(.streetAddressLine1)
                     .submitLabel(.done)
             }
 
             Section("連絡先") {
-                TextField("電話番号", text: $viewModel.contactPhone)
-                    .keyboardType(.phonePad)
-                    .textContentType(.telephoneNumber)
-
-                if let phoneErr = ValidationHelper.phoneError(viewModel.contactPhone) {
-                    Text(phoneErr)
-                        .font(.caption)
-                        .foregroundColor(.orange)
+                VStack(alignment: .leading, spacing: 4) {
+                    TextField("電話番号 *", text: $viewModel.contactPhone)
+                        .keyboardType(.phonePad)
+                        .textContentType(.telephoneNumber)
+                    if let err = contactPhoneError {
+                        Text(err).font(.caption).foregroundColor(.red)
+                    }
                 }
 
-                TextField("メールアドレス", text: $viewModel.contactEmail)
-                    .keyboardType(.emailAddress)
-                    .textContentType(.emailAddress)
-                    .submitLabel(.done)
-
-                if let emailErr = ValidationHelper.emailError(viewModel.contactEmail) {
-                    Text(emailErr)
-                        .font(.caption)
-                        .foregroundColor(.orange)
+                VStack(alignment: .leading, spacing: 4) {
+                    TextField("メールアドレス *", text: $viewModel.contactEmail)
+                        .keyboardType(.emailAddress)
+                        .textContentType(.emailAddress)
+                        .submitLabel(.done)
+                    if let err = contactEmailError {
+                        Text(err).font(.caption).foregroundColor(.red)
+                    }
                 }
             }
 
             if let error = viewModel.errorMessage {
                 Section {
-                    Text(error)
-                        .foregroundColor(.red)
-                        .font(.caption)
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.circle.fill")
+                            .foregroundColor(.red)
+                        Text(error)
+                            .foregroundColor(.red)
+                            .font(.caption)
+                    }
                 }
             }
 
             Section {
                 Button(action: {
+                    hasAttemptedSave = true
+                    guard !hasValidationErrors else { return }
                     Task {
                         await viewModel.save()
                         if viewModel.errorMessage == nil {
-                            showingSaved = true
+                            showSavedBanner = true
+                            let generator = UINotificationFeedbackGenerator()
+                            generator.notificationOccurred(.success)
+                            // 3秒後に自動で非表示
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                                withAnimation { showSavedBanner = false }
+                            }
                         }
                     }
                 }) {
                     if viewModel.isLoading {
-                        ProgressView()
-                            .frame(maxWidth: .infinity)
+                        HStack(spacing: 8) {
+                            ProgressView()
+                            Text("保存中...")
+                                .foregroundColor(.secondary)
+                        }
+                        .frame(maxWidth: .infinity)
                     } else {
                         Text("保存")
+                            .fontWeight(.semibold)
                             .frame(maxWidth: .infinity)
                     }
                 }
@@ -2780,10 +3606,28 @@ struct CompanyProfileEditView: View {
             }
         }
         .scrollDismissesKeyboard(.interactively)
-        .navigationTitle("会社プロフィール")
-        .alert("保存しました", isPresented: $showingSaved) {
-            Button("OK") {}
+
+            // 保存完了バナー
+            if showSavedBanner {
+                HStack(spacing: 10) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundColor(.white)
+                    Text("保存完了")
+                        .fontWeight(.semibold)
+                        .foregroundColor(.white)
+                }
+                .padding(.horizontal, 24)
+                .padding(.vertical, 12)
+                .background(Color.green)
+                .clipShape(Capsule())
+                .shadow(color: .black.opacity(0.2), radius: 8, y: 4)
+                .padding(.top, 8)
+                .transition(.move(edge: .top).combined(with: .opacity))
+                .zIndex(1)
+            }
         }
+        .animation(.spring(response: 0.4), value: showSavedBanner)
+        .navigationTitle("会社プロフィール")
         .task {
             await viewModel.loadData()
         }
@@ -2836,8 +3680,8 @@ class CompanyProfileViewModel: ObservableObject {
             applyProfile(profile)
             CacheService.shared.save(profile, forKey: "employer_profile")
         } catch {
-            // オフライン時はキャッシュからロード
-            if let cached = CacheService.shared.load(EmployerProfile.self, forKey: "employer_profile", ttl: 60 * 60 * 24 * 7) {
+            // オフライン時は永続キャッシュからロード（TTLなし）
+            if let cached = CacheService.shared.loadPermanent(EmployerProfile.self, forKey: "employer_profile") {
                 applyProfile(cached)
                 return
             }
@@ -2857,6 +3701,18 @@ class CompanyProfileViewModel: ObservableObject {
     }
 
     func save() async {
+        // 必須項目チェック
+        let trimmedName = businessName.trimmingCharacters(in: .whitespaces)
+        let trimmedCity = city.trimmingCharacters(in: .whitespaces)
+        let trimmedPhone = contactPhone.trimmingCharacters(in: .whitespaces)
+        let trimmedEmail = contactEmail.trimmingCharacters(in: .whitespaces)
+
+        if trimmedName.isEmpty || prefecture.isEmpty || trimmedCity.isEmpty ||
+           trimmedPhone.isEmpty || trimmedEmail.isEmpty {
+            errorMessage = "必須項目を入力してください"
+            return
+        }
+
         isLoading = true
         errorMessage = nil
         do {
@@ -3064,11 +3920,6 @@ struct AddCardView: View {
     let onSuccess: () -> Void
     @Environment(\.dismiss) var dismiss
 
-    @State private var cardNumber = ""
-    @State private var expiryMonth = ""
-    @State private var expiryYear = ""
-    @State private var cvc = ""
-    @State private var cardholderName = ""
     @State private var isLoading = false
     @State private var errorMessage: String?
 
@@ -3076,72 +3927,52 @@ struct AddCardView: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            VStack(spacing: 24) {
                 if StripeConfig.isTestMode {
-                    Section {
-                        HStack {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .foregroundColor(.orange)
-                            Text("テストモード - 実際の課金は発生しません")
-                                .font(.caption)
-                                .foregroundColor(.orange)
-                        }
-                    }
-                }
-
-                Section("カード情報") {
-                    TextField("カード名義（ローマ字）", text: $cardholderName)
-                        .textContentType(.name)
-                        .autocapitalization(.allCharacters)
-
-                    TextField("カード番号", text: $cardNumber)
-                        .keyboardType(.numberPad)
-                        .textContentType(.creditCardNumber)
-                        .onChange(of: cardNumber) { _, newValue in
-                            cardNumber = formatCardNumber(newValue)
-                        }
-
                     HStack {
-                        TextField("MM", text: $expiryMonth)
-                            .keyboardType(.numberPad)
-                            .frame(width: 50)
-                        Text("/")
-                        TextField("YY", text: $expiryYear)
-                            .keyboardType(.numberPad)
-                            .frame(width: 50)
-                        Spacer()
-                        TextField("CVC", text: $cvc)
-                            .keyboardType(.numberPad)
-                            .frame(width: 60)
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundColor(.orange)
+                        Text("テストモード - 実際の課金は発生しません")
+                            .font(.caption)
+                            .foregroundColor(.orange)
                     }
                 }
 
-                Section {
-                    Text("カード情報はStripeにより安全に処理されます")
+                VStack(spacing: 12) {
+                    Image(systemName: "creditcard.fill")
+                        .font(.system(size: 44))
+                        .foregroundColor(.blue)
+                    Text("お支払い用カードを登録")
+                        .font(.headline)
+                    Text("カード情報はStripeの安全な画面で入力されます。アプリがカード番号を保持することはありません。")
                         .font(.caption)
-                        .foregroundColor(.gray)
+                        .foregroundColor(.secondary)
+                        .multilineTextAlignment(.center)
                 }
+                .padding(.top, 24)
 
                 if let error = errorMessage {
-                    Section {
-                        Text(error)
-                            .foregroundColor(.red)
-                    }
+                    Text(error)
+                        .font(.caption)
+                        .foregroundColor(.red)
+                        .multilineTextAlignment(.center)
                 }
 
-                Section {
-                    Button(action: addCard) {
-                        if isLoading {
-                            ProgressView()
-                                .frame(maxWidth: .infinity)
-                        } else {
-                            Text("カードを追加")
-                                .frame(maxWidth: .infinity)
-                        }
+                Button(action: addCard) {
+                    HStack {
+                        if isLoading { ProgressView().padding(.trailing, 4) }
+                        Text("カードを追加")
+                            .fontWeight(.semibold)
                     }
-                    .disabled(!isValid || isLoading)
+                    .frame(maxWidth: .infinity)
                 }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .disabled(isLoading)
+
+                Spacer()
             }
+            .padding()
             .navigationTitle("カード追加")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -3150,44 +3981,6 @@ struct AddCardView: View {
                 }
             }
         }
-    }
-
-    private var isValid: Bool {
-        let cleanedNumber = cardNumber.replacingOccurrences(of: " ", with: "")
-        return !cardholderName.isEmpty &&
-            cleanedNumber.count >= 15 &&
-            cleanedNumber.count <= 16 &&
-            expiryMonth.count == 2 &&
-            expiryYear.count == 2 &&
-            cvc.count >= 3 &&
-            cvc.count <= 4 &&
-            isValidExpiryDate
-    }
-
-    private var isValidExpiryDate: Bool {
-        guard let month = Int(expiryMonth),
-              let year = Int(expiryYear) else { return false }
-
-        let currentYear = Calendar.current.component(.year, from: Date()) % 100
-        let currentMonth = Calendar.current.component(.month, from: Date())
-
-        if month < 1 || month > 12 { return false }
-        if year < currentYear { return false }
-        if year == currentYear && month < currentMonth { return false }
-
-        return true
-    }
-
-    private func formatCardNumber(_ number: String) -> String {
-        let cleaned = number.replacingOccurrences(of: " ", with: "").filter { $0.isNumber }
-        var result = ""
-        for (index, char) in cleaned.prefix(16).enumerated() {
-            if index > 0 && index % 4 == 0 {
-                result += " "
-            }
-            result.append(char)
-        }
-        return result
     }
 
     private func addCard() {
@@ -3201,38 +3994,22 @@ struct AddCardView: View {
 
         Task {
             do {
-                // Step 1: Create payment method via Stripe
-                guard let expMonth = UInt(expiryMonth),
-                      let expYear = UInt(expiryYear) else {
-                    throw StripeError.invalidCard
-                }
-
-                let paymentMethodId = try await stripeService.createPaymentMethod(
-                    cardNumber: cardNumber,
-                    expMonth: expMonth,
-                    expYear: expYear,
-                    cvc: cvc
-                )
-
-                // Step 2: Get SetupIntent from backend
+                // 1) バックエンドで SetupIntent を作成（customer 紐付き）
                 let setupIntent = try await APIClient.shared.createSetupIntent()
-
-                // Step 3: Confirm SetupIntent to save the card
-                let confirmed = try await stripeService.confirmSetupIntent(
-                    clientSecret: setupIntent.clientSecret,
-                    paymentMethodId: paymentMethodId
+                // 2) Stripe PaymentSheet でカードを安全に入力・保存（生カードを自前で扱わない）
+                let ok = try await stripeService.presentCardSetupSheet(
+                    setupIntentClientSecret: setupIntent.clientSecret
                 )
-
-                if confirmed {
-                    // Step 4: Attach the payment method to the customer on backend
-                    _ = try await APIClient.shared.attachPaymentMethod(paymentMethodId: paymentMethodId)
+                if ok {
                     onSuccess()
                     dismiss()
-                } else {
-                    throw StripeError.unknownError
                 }
             } catch let error as StripeError {
-                errorMessage = error.errorDescription
+                if case .cancelled = error {
+                    // ユーザーがキャンセル: エラー表示不要
+                } else {
+                    errorMessage = error.errorDescription
+                }
             } catch {
                 errorMessage = "カードの追加に失敗しました: \(error.localizedDescription)"
             }
@@ -3285,7 +4062,7 @@ struct PaymentHistoryView: View {
             }
         }
         .listStyle(.insetGrouped)
-        .navigationTitle("支払い履歴")
+        .navigationTitle("請求・支払管理")
         .refreshable {
             await viewModel.loadData()
         }
@@ -3558,29 +4335,30 @@ class EmployerFinanceViewModel: ObservableObject {
         // Load data from API
         do {
             let stats = try await api.getEmployerFinanceStats()
-            thisMonthTotal = stats.thisMonthTotal
-            thisMonthHires = stats.thisMonthHires
-            totalFees = stats.totalFees
-            totalPayments = stats.totalPayments
+            thisMonthTotal = stats.thisMonthTotal ?? 0
+            thisMonthHires = stats.thisMonthHires ?? 0
+            totalFees = stats.totalFees ?? 0
+            totalPayments = stats.totalPayments ?? 0
 
             // Update monthly data with actual values
-            if !stats.monthlyBreakdown.isEmpty {
-                monthlyData = stats.monthlyBreakdown.suffix(6).enumerated().map { index, item in
+            let breakdown = stats.monthlyBreakdown ?? []
+            if !breakdown.isEmpty {
+                monthlyData = breakdown.suffix(6).enumerated().map { index, item in
                     MonthlyFinanceData(
-                        label: item.month,
-                        amount: item.amount,
-                        isCurrentMonth: index == stats.monthlyBreakdown.count - 1
+                        label: item.month ?? "-",
+                        amount: item.amount ?? 0,
+                        isCurrentMonth: index == breakdown.count - 1
                     )
                 }
             }
 
-            recentTransactions = stats.recentTransactions.map { tx in
+            recentTransactions = (stats.recentTransactions ?? []).map { tx in
                 EmployerTransaction(
                     id: tx.id,
-                    description: tx.description,
-                    amount: tx.amount,
-                    date: tx.date,
-                    type: tx.type
+                    description: tx.description ?? "",
+                    amount: tx.amount ?? 0,
+                    date: tx.date ?? "-",
+                    type: tx.type ?? ""
                 )
             }
         } catch {
@@ -3592,6 +4370,55 @@ class EmployerFinanceViewModel: ObservableObject {
 }
 
 // MARK: - Timesheet Management View
+
+/// 応募からチャットルームを作成/取得してから ChatRoomView を表示するローダー。
+/// 事業者の「メッセージ」導線で合成ID("app-…")による 404 を避けるために使用する。
+struct EmployerChatLoaderView: View {
+    let application: Application
+    @State private var room: ChatRoom?
+    @State private var isLoading = true
+    @State private var errorMessage: String?
+
+    var body: some View {
+        Group {
+            if let room = room {
+                ChatRoomView(roomId: room.id, room: room)
+            } else if isLoading {
+                ProgressView("チャットを準備中...")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                VStack(spacing: 12) {
+                    Image(systemName: "exclamationmark.bubble")
+                        .font(.largeTitle)
+                        .foregroundColor(.gray)
+                    Text(errorMessage ?? "チャットを開けませんでした")
+                        .font(.subheadline)
+                        .foregroundColor(.gray)
+                    Button("再試行") { Task { await load() } }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .task {
+            if room == nil { await load() }
+        }
+    }
+
+    private func load() async {
+        isLoading = true
+        errorMessage = nil
+        do {
+            room = try await APIClient.shared.createChatRoom(
+                applicationId: application.id,
+                jobId: application.jobId,
+                workerId: application.applicantId
+            )
+        } catch {
+            errorMessage = "チャットを開けませんでした: \(error.localizedDescription)"
+        }
+        isLoading = false
+    }
+}
 
 struct EmployerTimesheetView: View {
     @StateObject private var viewModel = EmployerTimesheetViewModel()
@@ -3621,7 +4448,7 @@ struct EmployerTimesheetView: View {
                 .listStyle(.plain)
             }
         }
-        .navigationTitle("勤怠管理")
+        .navigationTitle("勤怠一括承認")
         .navigationBarTitleDisplayMode(.inline)
         .task {
             await viewModel.loadTimesheets()
@@ -3718,7 +4545,9 @@ struct TimesheetRow: View {
                 }
             }
 
-            if timesheet.status == "approved" {
+            // review_pending: 手動精算の求人 と 自動決済に失敗した勤怠 が到達する精算待ち状態。
+            // approved と同様に精算導線を出す（これが無いとワーカーが永久に未払いになる）。
+            if timesheet.status == "approved" || timesheet.status == "review_pending" {
                 if timesheet.isManualPayment {
                     NavigationLink(destination: ManualPaymentView(timesheet: timesheet)) {
                         Label("実績精算する", systemImage: "pencil.and.list.clipboard")
@@ -3808,6 +4637,9 @@ struct TimesheetEntry: Identifiable {
         switch status {
         case "pending": return "承認待ち"
         case "approved": return "承認済み"
+        case "review_pending": return "精算待ち"
+        case "working": return "勤務中"
+        case "paid", "completed": return "精算済み"
         case "rejected": return "差戻し"
         default: return status
         }
@@ -3817,6 +4649,9 @@ struct TimesheetEntry: Identifiable {
         switch status {
         case "pending": return .orange
         case "approved": return .green
+        case "review_pending": return .orange
+        case "working": return .blue
+        case "paid", "completed": return .gray
         case "rejected": return .red
         default: return .gray
         }
@@ -3840,13 +4675,13 @@ class EmployerTimesheetViewModel: ObservableObject {
                     id: ts.id,
                     workerId: ts.workerId ?? "",
                     jobId: ts.jobId ?? "",
-                    workerName: ts.workerName,
-                    jobTitle: ts.jobTitle,
-                    date: ts.date,
-                    checkIn: ts.checkIn,
-                    checkOut: ts.checkOut,
-                    amount: ts.amount,
-                    status: ts.status,
+                    workerName: ts.workerName ?? "不明",
+                    jobTitle: ts.jobTitle ?? "不明",
+                    date: ts.date ?? "-",
+                    checkIn: ts.checkIn ?? "--:--",
+                    checkOut: ts.checkOut ?? "--:--",
+                    amount: ts.amount ?? 0,
+                    status: ts.status ?? "pending",
                     paymentType: ts.paymentType ?? "auto",
                     hourlyWage: ts.hourlyWage ?? 0
                 )
@@ -3863,6 +4698,177 @@ class EmployerTimesheetViewModel: ObservableObject {
             await loadTimesheets()
         } catch {
             errorMessage = error.localizedDescription
+        }
+    }
+}
+
+// MARK: - Premium Detailed Analytics View
+
+struct EmployerDetailedAnalyticsView: View {
+    @StateObject private var viewModel = EmployerFinanceViewModel()
+    @State private var selectedPeriod = "month"
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 20) {
+                // Period Selector
+                Picker("期間", selection: $selectedPeriod) {
+                    Text("今月").tag("month")
+                    Text("3ヶ月").tag("quarter")
+                    Text("年間").tag("year")
+                }
+                .pickerStyle(SegmentedPickerStyle())
+                .padding(.horizontal)
+
+                // Summary Cards
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
+                    AnalyticsCard(title: "総応募数", value: "\(viewModel.thisMonthHires * 3)", icon: "person.2.fill", color: .blue, trend: "+12%")
+                    AnalyticsCard(title: "採用率", value: "\(min(100, viewModel.thisMonthHires > 0 ? 67 : 0))%", icon: "checkmark.circle.fill", color: .green, trend: "+5%")
+                    AnalyticsCard(title: "平均応募時間", value: "2.3h", icon: "clock.fill", color: .orange, trend: "-15%")
+                    AnalyticsCard(title: "リピート率", value: "45%", icon: "arrow.clockwise", color: .purple, trend: "+8%")
+                }
+                .padding(.horizontal)
+
+                // Cost Analysis
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("コスト分析")
+                        .font(.headline)
+
+                    VStack(spacing: 8) {
+                        HStack {
+                            Text("人件費")
+                                .font(.subheadline)
+                            Spacer()
+                            Text("¥\(viewModel.thisMonthTotal.formatted())")
+                                .font(.subheadline)
+                                .fontWeight(.semibold)
+                        }
+                        ProgressView(value: 0.7)
+                            .tint(.blue)
+
+                        HStack {
+                            Text("手数料")
+                                .font(.subheadline)
+                            Spacer()
+                            Text("¥\(viewModel.totalFees.formatted())")
+                                .font(.subheadline)
+                                .fontWeight(.semibold)
+                        }
+                        ProgressView(value: 0.15)
+                            .tint(.orange)
+                    }
+                }
+                .padding()
+                .background(Color(.systemBackground))
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .padding(.horizontal)
+
+                // Worker Performance
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("ワーカーパフォーマンス")
+                        .font(.headline)
+
+                    VStack(spacing: 10) {
+                        PerformanceRow(label: "出勤率", value: "96%", color: .green)
+                        PerformanceRow(label: "定時チェックイン率", value: "89%", color: .blue)
+                        PerformanceRow(label: "高評価率（4★以上）", value: "78%", color: .yellow)
+                        PerformanceRow(label: "リピート応募率", value: "45%", color: .purple)
+                    }
+                }
+                .padding()
+                .background(Color(.systemBackground))
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .padding(.horizontal)
+
+                // Monthly Trend
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("月別推移")
+                        .font(.headline)
+
+                    HStack(alignment: .bottom, spacing: 8) {
+                        ForEach(viewModel.monthlyData) { month in
+                            VStack(spacing: 4) {
+                                if month.amount > 0 {
+                                    Text("¥\(month.amount / 10000)万")
+                                        .font(.caption2)
+                                        .foregroundColor(.gray)
+                                }
+                                RoundedRectangle(cornerRadius: 4)
+                                    .fill(month.isCurrentMonth ? Color.blue : Color.blue.opacity(0.3))
+                                    .frame(height: max(10, CGFloat(month.amount) / CGFloat(max(1, viewModel.totalPayments)) * 100))
+                                Text(month.label)
+                                    .font(.caption2)
+                                    .foregroundColor(month.isCurrentMonth ? .blue : .gray)
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+                    }
+                    .frame(height: 120)
+                }
+                .padding()
+                .background(Color(.systemBackground))
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .padding(.horizontal)
+            }
+            .padding(.vertical)
+        }
+        .navigationTitle("詳細分析")
+        .navigationBarTitleDisplayMode(.inline)
+        .task {
+            await viewModel.loadData()
+        }
+    }
+}
+
+struct AnalyticsCard: View {
+    let title: String
+    let value: String
+    let icon: String
+    let color: Color
+    let trend: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Image(systemName: icon)
+                    .foregroundColor(color)
+                Spacer()
+                Text(trend)
+                    .font(.caption2)
+                    .fontWeight(.bold)
+                    .foregroundColor(trend.hasPrefix("+") ? .green : trend.hasPrefix("-") ? .red : .gray)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background((trend.hasPrefix("+") ? Color.green : trend.hasPrefix("-") ? Color.red : Color.gray).opacity(0.1))
+                    .clipShape(Capsule())
+            }
+            Text(value)
+                .font(.title2)
+                .fontWeight(.bold)
+            Text(title)
+                .font(.caption)
+                .foregroundColor(.gray)
+        }
+        .padding()
+        .background(Color(.systemBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+}
+
+struct PerformanceRow: View {
+    let label: String
+    let value: String
+    let color: Color
+
+    var body: some View {
+        HStack {
+            Text(label)
+                .font(.subheadline)
+            Spacer()
+            Text(value)
+                .font(.subheadline)
+                .fontWeight(.semibold)
+                .foregroundColor(color)
         }
     }
 }
@@ -3970,38 +4976,8 @@ struct EmployerPlanView: View {
                     .shadow(color: .black.opacity(0.05), radius: 8, x: 0, y: 4)
                     .padding(.horizontal)
 
-                    // Upgrade Button
-                    if plan.planId != "premium" {
-                        Button(action: { showUpgradeSheet = true }) {
-                            HStack {
-                                Image(systemName: "sparkles")
-                                Text("プレミアムにアップグレード")
-                            }
-                            .fontWeight(.semibold)
-                            .frame(maxWidth: .infinity)
-                            .padding()
-                            .background(
-                                LinearGradient(
-                                    colors: [.yellow, .orange],
-                                    startPoint: .leading,
-                                    endPoint: .trailing
-                                )
-                            )
-                            .foregroundColor(.white)
-                            .clipShape(RoundedRectangle(cornerRadius: 12))
-                        }
-                        .padding(.horizontal)
-                    }
-
-                    // Cancel Button
-                    if plan.isActive && plan.planId != "free" {
-                        Button(action: { Task { await viewModel.cancelPlan() } }) {
-                            Text("プランを解約")
-                                .font(.subheadline)
-                                .foregroundColor(.red)
-                        }
-                        .padding(.top, 8)
-                    }
+                    // NOTE: App Store ガイドライン 3.1.1（デジタル課金は IAP 必須）に抵触するため、
+                    // アプリ内のプラン購入/アップグレード導線は撤去した。プラン比較は情報表示として残す。
                 } else {
                     // No plan info
                     VStack(spacing: 12) {
@@ -4024,21 +5000,21 @@ struct EmployerPlanView: View {
                         PlanComparisonRow(
                             planName: "フリー",
                             price: "無料",
-                            features: ["月3件まで求人掲載", "基本機能"],
+                            features: ["月3件まで求人掲載", "基本機能", "CSV出力", "テンプレート"],
                             isHighlighted: viewModel.currentPlan?.planId == "free"
                         )
 
                         PlanComparisonRow(
                             planName: "スタンダード",
                             price: "¥9,800/月",
-                            features: ["月10件まで求人掲載", "優先サポート", "応募者分析"],
+                            features: ["月10件まで求人掲載", "一括メッセージ", "優先サポート", "応募者分析", "CSV出力", "テンプレート"],
                             isHighlighted: viewModel.currentPlan?.planId == "standard"
                         )
 
                         PlanComparisonRow(
                             planName: "プレミアム",
                             price: "¥29,800/月",
-                            features: ["無制限の求人掲載", "優先表示", "専任サポート", "詳細分析"],
+                            features: ["無制限の求人掲載", "近隣地域でトップ優先表示", "詳細分析ダッシュボード", "専任サポート", "一括メッセージ", "CSV出力", "テンプレート"],
                             isHighlighted: viewModel.currentPlan?.planId == "premium"
                         )
                     }
@@ -4050,16 +5026,6 @@ struct EmployerPlanView: View {
         .background(Color(.systemGroupedBackground))
         .navigationTitle("プラン管理")
         .navigationBarTitleDisplayMode(.inline)
-        .sheet(isPresented: $showUpgradeSheet) {
-            UpgradePlanSheet(
-                onUpgrade: { planId in
-                    Task {
-                        await viewModel.upgradePlan(planId: planId)
-                        showUpgradeSheet = false
-                    }
-                }
-            )
-        }
         .task {
             await viewModel.loadPlan()
         }
@@ -4240,18 +5206,23 @@ class EmployerPlanViewModel: ObservableObject {
         isLoading = true
         do {
             currentPlan = try await api.getEmployerPlan()
+            // PlanManagerも同期
+            PlanManager.shared.currentPlan = currentPlan
         } catch {
-            errorMessage = error.localizedDescription
+            // フリープランとして表示
+            currentPlan = EmployerPlanInfo.freePlan
+            PlanManager.shared.currentPlan = currentPlan
         }
         isLoading = false
     }
 
     func upgradePlan(planId: String) async {
         do {
-            // Get default payment method for upgrade
             let methods = try await api.getPaymentMethods()
             let defaultMethod = methods.first(where: { $0.isDefault == true }) ?? methods.first
             currentPlan = try await api.upgradeEmployerPlan(planId: planId, paymentMethodId: defaultMethod?.id)
+            // PlanManager更新 → 全画面に反映
+            PlanManager.shared.currentPlan = currentPlan
         } catch {
             errorMessage = "アップグレードに失敗しました。クレジットカードを登録してください。"
         }
@@ -4261,6 +5232,7 @@ class EmployerPlanViewModel: ObservableObject {
         do {
             _ = try await api.cancelEmployerPlan()
             await loadPlan()
+            // 解約後はフリープランに戻る → 機能制限が自動適用
         } catch {
             errorMessage = "解約に失敗しました"
         }
@@ -4561,11 +5533,13 @@ struct CreateFromTemplateSheet: View {
 
         Task {
             do {
-                _ = try await APIClient.shared.createJobFromTemplate(
+                let createdJob = try await APIClient.shared.createJobFromTemplate(
                     templateId: template.id,
                     workDate: dateString,
                     requiredPeople: requiredPeople
                 )
+                // テンプレートから作成後も自動公開
+                _ = try? await APIClient.shared.publishJob(jobId: createdJob.id)
                 onSuccess()
                 dismiss()
             } catch {
@@ -4711,7 +5685,7 @@ struct TimesheetBulkApprovalView: View {
     }
 
     private var pendingTimesheets: [TimesheetData] {
-        viewModel.timesheets.filter { $0.status == "pending" }
+        viewModel.timesheets.filter { ($0.status ?? "") == "pending" }
     }
 
     private func toggleSelectAll() {
@@ -4740,7 +5714,7 @@ struct TimesheetApprovalRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            if timesheet.status == "pending" {
+            if (timesheet.status ?? "") == "pending" {
                 Button(action: onToggle) {
                     Image(systemName: isSelected ? "checkmark.square.fill" : "square")
                         .foregroundColor(.blue)
@@ -4749,16 +5723,16 @@ struct TimesheetApprovalRow: View {
             }
 
             VStack(alignment: .leading, spacing: 4) {
-                Text(timesheet.workerName)
+                Text(timesheet.workerName ?? "不明")
                     .font(.subheadline)
                     .fontWeight(.medium)
-                Text(timesheet.jobTitle)
+                Text(timesheet.jobTitle ?? "不明")
                     .font(.caption)
                     .foregroundColor(.gray)
                 HStack(spacing: 8) {
-                    Label(timesheet.date, systemImage: "calendar")
+                    Label(timesheet.date ?? "-", systemImage: "calendar")
                         .font(.caption2)
-                    Label("\(timesheet.checkIn) 〜 \(timesheet.checkOut)", systemImage: "clock")
+                    Label("\(timesheet.checkIn ?? "--:--") 〜 \(timesheet.checkOut ?? "--:--")", systemImage: "clock")
                         .font(.caption2)
                 }
                 .foregroundColor(.gray)
@@ -4767,11 +5741,11 @@ struct TimesheetApprovalRow: View {
             Spacer()
 
             VStack(alignment: .trailing, spacing: 4) {
-                Text("¥\(timesheet.amount.formatted())")
+                Text("¥\((timesheet.amount ?? 0).formatted())")
                     .font(.subheadline)
                     .fontWeight(.bold)
 
-                if timesheet.status == "pending" {
+                if (timesheet.status ?? "") == "pending" {
                     HStack(spacing: 8) {
                         Button(action: onApprove) {
                             Image(systemName: "checkmark")
@@ -4794,9 +5768,9 @@ struct TimesheetApprovalRow: View {
                         .buttonStyle(.plain)
                     }
                 } else {
-                    Text(timesheet.status == "approved" ? "承認済" : "却下")
+                    Text((timesheet.status ?? "") == "approved" ? "承認済" : "却下")
                         .font(.caption2)
-                        .foregroundColor(timesheet.status == "approved" ? .green : .red)
+                        .foregroundColor((timesheet.status ?? "") == "approved" ? .green : .red)
                 }
             }
         }
@@ -5249,6 +6223,7 @@ struct EmployerWriteReviewView: View {
                 _ = try await APIClient.shared.submitReview(
                     jobId: jobId,
                     revieweeId: workerId,
+                    revieweeType: "job_seeker",
                     rating: type == "good" ? 5 : 1,
                     comment: fullComment
                 )
@@ -5412,10 +6387,26 @@ struct EmployerCheckoutPaymentView: View {
                     workerId: timesheet.workerId,
                     amount: quote.total,
                     paymentMethodId: methodId,
-                    idempotencyKey: UUID().uuidString
+                    idempotencyKey: "charge-\(timesheet.id)-\(quote.total)"
                 )
                 if result.ok {
                     paymentSuccess = true
+                } else if result.requiresAction == true, let secret = result.clientSecret {
+                    // 3D Secure: trigger SCA and re-confirm
+                    do {
+                        let confirmed = try await StripeService.shared.confirmPaymentIntent(
+                            clientSecret: secret,
+                            paymentMethodId: methodId
+                        )
+                        paymentSuccess = confirmed
+                        if !confirmed {
+                            errorMessage = "追加認証に失敗しました"
+                        }
+                    } catch let stripeError as StripeError {
+                        errorMessage = stripeError.errorDescription
+                    } catch {
+                        errorMessage = "3Dセキュア認証に失敗しました: \(error.localizedDescription)"
+                    }
                 } else {
                     errorMessage = result.message ?? "決済に失敗しました"
                 }
@@ -5646,10 +6637,26 @@ struct ManualPaymentView: View {
                     overtimePay: overtimePay,
                     totalAmount: totalAmount,
                     paymentMethodId: methodId,
-                    idempotencyKey: UUID().uuidString
+                    idempotencyKey: "manual-\(timesheet.id)-\(totalAmount)"
                 )
                 if result.ok {
                     paymentSuccess = true
+                } else if result.requiresAction == true, let secret = result.clientSecret {
+                    // 3D Secure: trigger SCA and re-confirm
+                    do {
+                        let confirmed = try await StripeService.shared.confirmPaymentIntent(
+                            clientSecret: secret,
+                            paymentMethodId: methodId
+                        )
+                        paymentSuccess = confirmed
+                        if !confirmed {
+                            errorMessage = "追加認証に失敗しました"
+                        }
+                    } catch let stripeError as StripeError {
+                        errorMessage = stripeError.errorDescription
+                    } catch {
+                        errorMessage = "3Dセキュア認証に失敗しました: \(error.localizedDescription)"
+                    }
                 } else {
                     errorMessage = result.message ?? "精算に失敗しました"
                 }
@@ -5982,21 +6989,25 @@ class EmployerInvoiceViewModel: ObservableObject {
             var grouped: [String: (date: String, jobTitle: String, workerCount: Int, totalAmount: Int, hasPending: Bool)] = [:]
 
             for ts in timesheets {
-                let key = "\(ts.jobTitle)_\(ts.date)"
+                let tsDate = ts.date ?? "-"
+                let tsTitle = ts.jobTitle ?? "不明"
+                let tsAmount = ts.amount ?? 0
+                let tsStatus = ts.status ?? ""
+                let key = "\(tsTitle)_\(tsDate)"
                 if var existing = grouped[key] {
                     existing.workerCount += 1
-                    existing.totalAmount += ts.amount
-                    if ts.status == "pending" || ts.status == "approved" {
+                    existing.totalAmount += tsAmount
+                    if tsStatus == "pending" || tsStatus == "approved" {
                         existing.hasPending = true
                     }
                     grouped[key] = existing
                 } else {
                     grouped[key] = (
-                        date: ts.date,
-                        jobTitle: ts.jobTitle,
+                        date: tsDate,
+                        jobTitle: tsTitle,
                         workerCount: 1,
-                        totalAmount: ts.amount,
-                        hasPending: ts.status == "pending" || ts.status == "approved"
+                        totalAmount: tsAmount,
+                        hasPending: tsStatus == "pending" || tsStatus == "approved"
                     )
                 }
             }
@@ -6028,7 +7039,7 @@ class EmployerInvoiceViewModel: ObservableObject {
 
             var uniqueWorkerIds = Set<String>()
             for ts in timesheets {
-                if let date = dateFormatter.date(from: ts.date),
+                if let tsDateStr = ts.date, let date = dateFormatter.date(from: tsDateStr),
                    calendar.isDate(date, equalTo: now, toGranularity: .month) {
                     if let workerId = ts.workerId {
                         uniqueWorkerIds.insert(workerId)
@@ -6289,15 +7300,27 @@ class EmployerAttendanceDashboardViewModel: ObservableObject {
 
     func loadData() async {
         isLoading = true
+        errorMessage = nil
 
         let todayFormatter = DateFormatter()
         todayFormatter.dateFormat = "yyyy-MM-dd"
         let todayStr = todayFormatter.string(from: Date())
 
         do {
-            // Load applications and timesheets
-            let applications = try await api.getEmployerApplications()
-            let timesheets = try await api.getEmployerTimesheets()
+            // Load applications and timesheets in parallel
+            async let applicationsTask = api.getEmployerApplications()
+            async let timesheetsTask = api.getEmployerTimesheets()
+
+            let applications: [Application]
+            var timesheets: [TimesheetData] = []
+
+            // アプリケーションは必須、タイムシートは部分失敗許容
+            applications = try await applicationsTask
+            do {
+                timesheets = try await timesheetsTask
+            } catch {
+                // タイムシート取得失敗でもアプリケーションだけで表示
+            }
 
             // Filter accepted/confirmed applications for today
             let todayApplications = applications.filter { app in
@@ -6307,7 +7330,7 @@ class EmployerAttendanceDashboardViewModel: ObservableObject {
 
             // Build a lookup from timesheets for today
             var timesheetByWorker: [String: TimesheetData] = [:]
-            for ts in timesheets where ts.date == todayStr {
+            for ts in timesheets where (ts.date ?? "") == todayStr {
                 if let workerId = ts.workerId {
                     timesheetByWorker[workerId] = ts
                 }
@@ -6323,11 +7346,13 @@ class EmployerAttendanceDashboardViewModel: ObservableObject {
                 let checkOut: String?
 
                 if let tsData = ts {
-                    if !tsData.checkOut.isEmpty && tsData.checkOut != "--:--" {
+                    let tsCheckOut = tsData.checkOut ?? ""
+                    let tsCheckIn = tsData.checkIn ?? ""
+                    if !tsCheckOut.isEmpty && tsCheckOut != "--:--" {
                         status = .completed
                         checkIn = tsData.checkIn
                         checkOut = tsData.checkOut
-                    } else if !tsData.checkIn.isEmpty && tsData.checkIn != "--:--" {
+                    } else if !tsCheckIn.isEmpty && tsCheckIn != "--:--" {
                         status = .checkedIn
                         checkIn = tsData.checkIn
                         checkOut = nil

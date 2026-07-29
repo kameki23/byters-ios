@@ -26,6 +26,16 @@ class NotificationManager: ObservableObject {
         }
     }
 
+    /// WebSocketからチャットメッセージ受信時に未読数をインクリメント
+    func incrementChatUnread() {
+        chatUnreadCount += 1
+    }
+
+    /// チャットルームを開いた時に未読数をデクリメント
+    func markChatRoomRead(decrement: Int = 0) {
+        chatUnreadCount = max(0, chatUnreadCount - decrement)
+    }
+
     func loadChatUnreadCount() async {
         // Retry up to 2 times on failure
         for attempt in 0..<3 {

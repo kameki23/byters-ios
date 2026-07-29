@@ -1,5 +1,6 @@
 import SwiftUI
 import PhotosUI
+import UIKit
 
 // MARK: - Japanese Text Helpers
 
@@ -94,16 +95,22 @@ struct MyPageView: View {
 
                     // Worker Rank Section
                     if let score = viewModel.workerScore {
-                        MyPageWorkerRankCard(score: score)
-                            .padding(.horizontal)
-                            .padding(.bottom, 12)
+                        NavigationLink(value: MyPageDestination.workerScoreDetail) {
+                            MyPageWorkerRankCard(score: score, showChevron: true)
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.horizontal)
+                        .padding(.bottom, 12)
                     }
 
                     // Monthly Summary Section
                     if let summary = viewModel.monthlySummary {
-                        MyPageMonthlySummaryCard(summary: summary)
-                            .padding(.horizontal)
-                            .padding(.bottom, 12)
+                        NavigationLink(value: MyPageDestination.monthlySummaries) {
+                            MyPageMonthlySummaryCard(summary: summary, showChevron: true)
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.horizontal)
+                        .padding(.bottom, 12)
                     }
 
                     // Menu Sections
@@ -288,6 +295,7 @@ struct MyPageView: View {
                             .background(Color(.systemBackground))
                             .clipShape(RoundedRectangle(cornerRadius: 12))
                         }
+                        .accessibilityLabel("ログアウトする")
                         .padding(.horizontal)
                         .padding(.top, 8)
 
@@ -730,6 +738,7 @@ class MyPageViewModel: ObservableObject {
 
 struct MyPageWorkerRankCard: View {
     let score: WorkerScore
+    var showChevron: Bool = false
 
     private var rankColor: Color {
         switch score.rank {
@@ -766,6 +775,13 @@ struct MyPageWorkerRankCard: View {
                     Text("完了したお仕事")
                         .font(.caption2)
                         .foregroundColor(.gray)
+                }
+
+                if showChevron {
+                    Image(systemName: "chevron.right")
+                        .font(.caption)
+                        .foregroundColor(.gray.opacity(0.5))
+                        .padding(.leading, 4)
                 }
             }
 
@@ -847,12 +863,23 @@ struct MyPageWorkerRankCard: View {
 
 struct MyPageMonthlySummaryCard: View {
     let summary: MonthlySummary
+    var showChevron: Bool = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("今月のサマリー")
-                .font(.subheadline)
-                .fontWeight(.semibold)
+            HStack {
+                Text("今月のサマリー")
+                    .font(.subheadline)
+                    .fontWeight(.semibold)
+                
+                Spacer()
+                
+                if showChevron {
+                    Image(systemName: "chevron.right")
+                        .font(.caption)
+                        .foregroundColor(.gray.opacity(0.5))
+                }
+            }
 
             HStack(spacing: 0) {
                 VStack(spacing: 2) {
@@ -1671,6 +1698,110 @@ class TransactionHistoryViewModel: ObservableObject {
 
 // MARK: - Bank Account List
 
+// MARK: - 報酬受取設定（Stripe Connect オンボーディング）
+
+struct PayoutSetupView: View {
+    @StateObject private var viewModel = PayoutSetupViewModel()
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        List {
+            Section {
+                HStack(spacing: 12) {
+                    Image(systemName: viewModel.isReady ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
+                        .font(.title2)
+                        .foregroundColor(viewModel.isReady ? .green : .orange)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(viewModel.statusTitle).font(.headline)
+                        Text(viewModel.statusSubtitle).font(.caption).foregroundColor(.secondary)
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+
+            if !viewModel.isReady {
+                Section {
+                    Button {
+                        Task {
+                            if let url = await viewModel.startOnboarding() {
+                                openURL(url)
+                            }
+                        }
+                    } label: {
+                        HStack {
+                            if viewModel.isWorking { ProgressView().padding(.trailing, 4) }
+                            Text(viewModel.status?.connected == true ? "設定を続ける" : "報酬受取設定を開始")
+                                .fontWeight(.semibold)
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(viewModel.isWorking)
+
+                    if let err = viewModel.errorMessage {
+                        Text(err).font(.caption).foregroundColor(.red)
+                    }
+                }
+
+                Section {
+                    Text("報酬はStripe経由であなたの銀行口座に振り込まれます。設定が完了すると、お仕事に応募できるようになります。ブラウザで手続き後、このアプリに戻ってください。")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle("報酬受取設定")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await viewModel.refresh() }
+        .refreshable { await viewModel.refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            Task { await viewModel.refresh() }
+        }
+    }
+}
+
+@MainActor
+class PayoutSetupViewModel: ObservableObject {
+    @Published var status: StripeConnectStatus?
+    @Published var isWorking = false
+    @Published var errorMessage: String?
+
+    private let api = APIClient.shared
+
+    var isReady: Bool { status?.payoutsEnabled == true }
+
+    var statusTitle: String { isReady ? "報酬受取: 設定済み" : "報酬受取: 未設定" }
+
+    var statusSubtitle: String {
+        guard let s = status else { return "状態を確認しています…" }
+        if s.payoutsEnabled == true { return "お仕事に応募して報酬を受け取れます" }
+        if s.connected == true { return "審査中、または追加情報の入力が必要です" }
+        return "お仕事に応募するには報酬受取設定が必要です"
+    }
+
+    func refresh() async {
+        do { status = try await api.getStripeConnectStatus() } catch { /* 状態は保持 */ }
+    }
+
+    func startOnboarding() async -> URL? {
+        isWorking = true
+        errorMessage = nil
+        defer { isWorking = false }
+        do {
+            let urlString = try await api.startWorkerPayoutOnboarding()
+            guard let url = URL(string: urlString) else {
+                errorMessage = "設定URLの取得に失敗しました"
+                return nil
+            }
+            return url
+        } catch {
+            errorMessage = "現在、報酬受取設定を開始できません。時間をおいて再度お試しください。"
+            return nil
+        }
+    }
+}
+
 struct BankAccountListView: View {
     @StateObject private var viewModel = BankAccountViewModel()
     @State private var showingAddSheet = false
@@ -1679,6 +1810,22 @@ struct BankAccountListView: View {
 
     var body: some View {
         List {
+            Section {
+                NavigationLink(destination: PayoutSetupView()) {
+                    Label {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("報酬受取設定（Stripe）")
+                            Text("お仕事への応募・報酬の受け取りに必要です")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                    } icon: {
+                        Image(systemName: "yensign.circle.fill")
+                            .foregroundColor(.green)
+                    }
+                }
+            }
+
             if let error = viewModel.errorMessage {
                 Text(error)
                     .font(.caption)
@@ -2116,7 +2263,7 @@ class WithdrawalViewModel: ObservableObject {
     @Published var wallet: Wallet?
     @Published var accounts: [BankAccount] = []
     @Published var withdrawals: [WithdrawalRequest] = []
-    @Published var withdrawalFee: Int = 250
+    @Published var withdrawalFee: Int = 220
     @Published var isLoading = false
     @Published var errorMessage: String?
 
@@ -2129,6 +2276,10 @@ class WithdrawalViewModel: ObservableObject {
             withdrawals = try await api.getWithdrawalHistory()
         } catch {
             errorMessage = error.localizedDescription
+        }
+        // 出金手数料はサーバの単一ソース(/wallet/withdrawal-info)から取得（実差引額と一致させる）
+        if let info = try? await api.getWithdrawalInfo(), let fee = info.withdrawalFee {
+            withdrawalFee = fee
         }
     }
 
@@ -2491,6 +2642,9 @@ struct ProfileEditView: View {
     @State private var bio = ""
     @State private var prefecture = ""
     @State private var city = ""
+    @State private var birthDate = Date()
+    @State private var hasBirthDate = false
+    @State private var gender = ""
     @State private var isLoading = false
     @State private var showingSaved = false
     @State private var saveError: String?
@@ -2499,17 +2653,79 @@ struct ProfileEditView: View {
     @State private var imageSourceType: UIImagePickerController.SourceType = .photoLibrary
     @State private var selectedImage: UIImage?
     @State private var isUploadingImage = false
+    @State private var hasAttemptedSave = false
+    @State private var showImageCropper = false
+    @State private var imageToCrop: UIImage?
+
+    private let genderOptions = [
+        ("", "選択してください"),
+        ("male", "男性"),
+        ("female", "女性"),
+        ("other", "その他"),
+        ("prefer_not_to_say", "回答しない")
+    ]
+
+    // MARK: - Validation
+
+    private var isNameEmpty: Bool {
+        name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var hasPhoneError: Bool {
+        !phone.isEmpty && !ValidationHelper.isValidPhone(phone)
+    }
+
+    private var completedFieldCount: Int {
+        var count = 0
+        if !isNameEmpty { count += 1 }
+        if !phone.isEmpty && ValidationHelper.isValidPhone(phone) { count += 1 }
+        if !bio.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { count += 1 }
+        if !prefecture.isEmpty { count += 1 }
+        if !city.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { count += 1 }
+        if hasBirthDate { count += 1 }
+        if !gender.isEmpty { count += 1 }
+        return count
+    }
+
+    private let totalFields = 7
+
+    private var canSave: Bool {
+        !isLoading && !isNameEmpty && !hasPhoneError
+    }
 
     var body: some View {
         Form {
-            if let error = saveError {
-                Section {
-                    Text(error)
-                        .foregroundColor(.red)
-                        .font(.caption)
+            // プロフィール完成度
+            Section {
+                VStack(spacing: 8) {
+                    HStack {
+                        Text("プロフィール完成度")
+                            .font(.subheadline)
+                            .fontWeight(.medium)
+                        Spacer()
+                        Text("\(completedFieldCount)/\(totalFields)")
+                            .font(.subheadline)
+                            .foregroundColor(completedFieldCount == totalFields ? .green : .orange)
+                            .fontWeight(.semibold)
+                    }
+                    ProgressView(value: Double(completedFieldCount), total: Double(totalFields))
+                        .tint(completedFieldCount == totalFields ? .green : .blue)
                 }
             }
 
+            if let error = saveError {
+                Section {
+                    HStack {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundColor(.red)
+                        Text(error)
+                            .foregroundColor(.red)
+                            .font(.caption)
+                    }
+                }
+            }
+
+            // プロフィール画像
             Section("プロフィール画像") {
                 HStack {
                     Spacer()
@@ -2542,73 +2758,146 @@ struct ProfileEditView: View {
                 }
             }
 
+            // 基本情報
             Section("基本情報") {
-                TextField("名前", text: $name)
-                    .textContentType(.name)
-                    .submitLabel(.done)
-                    .onChange(of: name) { _, newValue in
-                        if newValue.count > 50 { name = String(newValue.prefix(50)) }
+                VStack(alignment: .leading, spacing: 4) {
+                    TextField("名前（必須）", text: $name)
+                        .textContentType(.name)
+                        .submitLabel(.done)
+                        .onChange(of: name) { _, newValue in
+                            if newValue.count > 50 { name = String(newValue.prefix(50)) }
+                        }
+                    if hasAttemptedSave && isNameEmpty {
+                        Text("名前は必須項目です")
+                            .font(.caption)
+                            .foregroundColor(.red)
+                    } else if let nameErr = ValidationHelper.nameError(name) {
+                        Text(nameErr)
+                            .font(.caption)
+                            .foregroundColor(.orange)
                     }
-
-                if let nameErr = ValidationHelper.nameError(name) {
-                    Text(nameErr)
-                        .font(.caption)
-                        .foregroundColor(.orange)
                 }
 
-                TextField("電話番号", text: $phone)
-                    .keyboardType(.phonePad)
-                    .textContentType(.telephoneNumber)
-
-                if let phoneErr = ValidationHelper.phoneError(phone) {
-                    Text(phoneErr)
-                        .font(.caption)
-                        .foregroundColor(.orange)
+                VStack(alignment: .leading, spacing: 4) {
+                    TextField("電話番号", text: $phone)
+                        .keyboardType(.phonePad)
+                        .textContentType(.telephoneNumber)
+                    if hasAttemptedSave && phone.isEmpty {
+                        Text("電話番号が未記入です")
+                            .font(.caption)
+                            .foregroundColor(.red)
+                    } else if let phoneErr = ValidationHelper.phoneError(phone) {
+                        Text(phoneErr)
+                            .font(.caption)
+                            .foregroundColor(.red)
+                    }
                 }
             }
 
+            // 生年月日・性別
+            Section("個人情報") {
+                Toggle("生年月日を設定", isOn: $hasBirthDate)
+
+                if hasBirthDate {
+                    DatePicker("生年月日", selection: $birthDate, in: ...Date(), displayedComponents: .date)
+                        .environment(\.locale, Locale(identifier: "ja_JP"))
+                } else if hasAttemptedSave {
+                    Text("生年月日が未記入です")
+                        .font(.caption)
+                        .foregroundColor(.red)
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Picker("性別", selection: $gender) {
+                        ForEach(genderOptions, id: \.0) { option in
+                            Text(option.1).tag(option.0)
+                        }
+                    }
+                    if hasAttemptedSave && gender.isEmpty {
+                        Text("性別が未選択です")
+                            .font(.caption)
+                            .foregroundColor(.red)
+                    }
+                }
+            }
+
+            // 自己紹介
             Section("自己紹介") {
                 TextEditor(text: $bio)
                     .frame(height: 100)
                     .onChange(of: bio) { _, newValue in
                         if newValue.count > 500 { bio = String(newValue.prefix(500)) }
                     }
-                Text("\(bio.count)/500")
-                    .font(.caption2)
-                    .foregroundColor(bio.count > 450 ? .orange : .gray)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
+                HStack {
+                    if hasAttemptedSave && bio.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Text("自己紹介が未記入です")
+                            .font(.caption)
+                            .foregroundColor(.red)
+                    }
+                    Spacer()
+                    Text("\(bio.count)/500")
+                        .font(.caption2)
+                        .foregroundColor(bio.count > 450 ? .orange : .gray)
+                }
             }
 
+            // 居住地
             Section("居住地") {
-                Picker("都道府県", selection: $prefecture) {
-                    Text("選択してください").tag("")
-                    ForEach(Prefecture.all) { pref in
-                        Text(pref.name).tag(pref.name)
+                VStack(alignment: .leading, spacing: 4) {
+                    Picker("都道府県", selection: $prefecture) {
+                        Text("選択してください").tag("")
+                        ForEach(Prefecture.all) { pref in
+                            Text(pref.name).tag(pref.name)
+                        }
+                    }
+                    if hasAttemptedSave && prefecture.isEmpty {
+                        Text("都道府県が未選択です")
+                            .font(.caption)
+                            .foregroundColor(.red)
                     }
                 }
-                TextField("市区町村", text: $city)
-                    .submitLabel(.done)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    TextField("市区町村", text: $city)
+                        .submitLabel(.done)
+                    if hasAttemptedSave && city.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Text("市区町村が未記入です")
+                            .font(.caption)
+                            .foregroundColor(.red)
+                    }
+                }
             }
 
+            // 保存ボタン
             Section {
                 Button(action: {
+                    hasAttemptedSave = true
+                    guard canSave else { return }
                     Task { await saveProfile() }
                 }) {
                     if isLoading {
                         ProgressView()
                             .frame(maxWidth: .infinity)
                     } else {
-                        Text("保存")
-                            .frame(maxWidth: .infinity)
+                        HStack {
+                            Image(systemName: "checkmark.circle.fill")
+                            Text("保存する")
+                                .fontWeight(.semibold)
+                        }
+                        .frame(maxWidth: .infinity)
                     }
                 }
-                .disabled(isLoading || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (!phone.isEmpty && !ValidationHelper.isValidPhone(phone)))
+                .disabled(!canSave)
+                .listRowBackground(canSave ? Color.blue : Color.gray.opacity(0.3))
+                .foregroundColor(.white)
             }
         }
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle("プロフィール編集")
         .alert("保存しました", isPresented: $showingSaved) {
             Button("OK") {}
+        } message: {
+            Text("プロフィールが正常に保存されました。")
         }
         .onAppear {
             if let user = authManager.currentUser {
@@ -2617,6 +2906,15 @@ struct ProfileEditView: View {
                 bio = user.bio ?? ""
                 prefecture = user.prefecture ?? ""
                 city = user.city ?? ""
+                gender = user.gender ?? ""
+                if let birthDateStr = user.birthDate, !birthDateStr.isEmpty {
+                    hasBirthDate = true
+                    let formatter = DateFormatter()
+                    formatter.dateFormat = "yyyy-MM-dd"
+                    if let date = formatter.date(from: birthDateStr) {
+                        birthDate = date
+                    }
+                }
             }
         }
         .sheet(isPresented: $showImagePicker) {
@@ -2637,7 +2935,25 @@ struct ProfileEditView: View {
         }
         .onChange(of: selectedImage) { _, newImage in
             if let image = newImage {
-                Task { await uploadImage(image) }
+                imageToCrop = image
+                showImageCropper = true
+                selectedImage = nil
+            }
+        }
+        .fullScreenCover(isPresented: $showImageCropper) {
+            if let image = imageToCrop {
+                ImageCropperView(
+                    image: image,
+                    onCropped: { croppedImage in
+                        showImageCropper = false
+                        imageToCrop = nil
+                        Task { await uploadImage(croppedImage) }
+                    },
+                    onCancel: {
+                        showImageCropper = false
+                        imageToCrop = nil
+                    }
+                )
             }
         }
     }
@@ -2669,13 +2985,23 @@ struct ProfileEditView: View {
     func saveProfile() async {
         isLoading = true
         saveError = nil
+
+        let birthDateString: String? = hasBirthDate ? {
+            let formatter = DateFormatter()
+            formatter.dateFormat = "yyyy-MM-dd"
+            return formatter.string(from: birthDate)
+        }() : nil
+
         do {
             let updated = try await APIClient.shared.updateProfile(
-                name: name.isEmpty ? nil : name,
-                phone: phone.isEmpty ? nil : phone,
-                bio: bio.isEmpty ? nil : bio,
-                prefecture: prefecture.isEmpty ? nil : prefecture,
-                city: city.isEmpty ? nil : city
+                name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+                phone: phone.trimmingCharacters(in: .whitespacesAndNewlines),
+                bio: bio.trimmingCharacters(in: .whitespacesAndNewlines),
+                prefecture: prefecture,
+                city: city.trimmingCharacters(in: .whitespacesAndNewlines),
+                birthDate: birthDateString,
+                gender: gender,
+                sendAllFields: true
             )
             authManager.currentUser = updated
             authManager.cacheCurrentUser()
@@ -3505,6 +3831,7 @@ struct SubmitReviewView: View {
                 _ = try await APIClient.shared.submitReview(
                     jobId: pendingReview.jobId,
                     revieweeId: pendingReview.revieweeId,
+                    revieweeType: pendingReview.revieweeType ?? "employer",
                     rating: type == "good" ? 5 : 1,
                     comment: comment.isEmpty ? nil : comment
                 )

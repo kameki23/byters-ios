@@ -22,6 +22,10 @@ class WebSocketManager: ObservableObject {
     // 再接続用のエクスポネンシャルバックオフ
     private var reconnectAttempts = 0
     private let maxReconnectDelay: TimeInterval = 30
+    // バックエンドがWS未提供の場合に無限再接続でバッテリーを浪費しないための上限。
+    // 前景復帰・ネットワーク復旧時に reconnectAttempts はリセットされるため、
+    // 将来WSが有効化された際の正常な再接続は妨げない。
+    private let maxReconnectAttempts = 6
     private var isManuallyDisconnected = false
 
     private init() {
@@ -179,6 +183,11 @@ class WebSocketManager: ObservableObject {
             object: nil,
             userInfo: json
         )
+
+        // 未読数をリアルタイム更新
+        Task { @MainActor in
+            NotificationManager.shared.incrementChatUnread()
+        }
     }
 
     private func handleTypingStart(_ json: [String: Any]) {
@@ -306,8 +315,8 @@ class WebSocketManager: ObservableObject {
                         #endif
                         Task { @MainActor in
                             self?.isConnected = false
+                            self?.scheduleReconnect()
                         }
-                        self?.scheduleReconnect()
                     } else {
                         #if DEBUG
                         print("[WebSocket] Ping sent")
@@ -325,6 +334,14 @@ class WebSocketManager: ObservableObject {
         guard NetworkMonitor.shared.isConnected else {
             #if DEBUG
             print("[WebSocket] Offline, will reconnect when network returns")
+            #endif
+            return
+        }
+        // 上限到達（WSエンドポイント未提供の可能性大）→ 無限ループを止める。
+        // 前景復帰・ネットワーク復旧で reconnectAttempts=0 に戻り再度試行する。
+        guard reconnectAttempts < maxReconnectAttempts else {
+            #if DEBUG
+            print("[WebSocket] Reached max reconnect attempts; pausing until foreground/network change")
             #endif
             return
         }

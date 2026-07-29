@@ -1,0 +1,5 @@
+2026-04-02 14:44:56.228 xcodebuild[5840:6526216] [MT] IDEDistribution: -[IDEDistributionLogging _createLoggingBundleAtPath:]: Created bundle at path "/var/folders/x1/dqk8471n7yd2pz543_ks1hy40000gn/T/Byters_2026-04-02_14-44-56.226.xcdistributionlogs".
+2026-04-02 14:44:56.771 xcodebuild[5840:6526216] [MT] IDEDistribution: Command line name "app-store" is deprecated. Use "app-store-connect" instead.
+Exported Byters to: /Users/kamedanaoki/Desktop/Byters-ios/build/Export
+** EXPORT SUCCEEDED **
+

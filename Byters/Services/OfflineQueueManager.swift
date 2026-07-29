@@ -1,6 +1,54 @@
 import Foundation
 import Network
 
+// MARK: - Queue Processing Result
+
+enum ProcessResult: Equatable {
+    case success(Int)           // 全件成功（処理件数）
+    case partialFailure(succeeded: Int, failed: Int, failures: [QueueFailure])
+    case allFailed(Int, failures: [QueueFailure])
+
+    var message: String {
+        switch self {
+        case .success(let count):
+            return "保留中の\(count)件の操作を送信しました"
+        case .partialFailure(let succeeded, let failed, _):
+            return "\(succeeded)件の操作を送信しました（\(failed)件失敗）"
+        case .allFailed(let count, _):
+            return "\(count)件の操作に失敗しました"
+        }
+    }
+}
+
+struct QueueFailure: Equatable, Identifiable {
+    let id: UUID
+    let endpoint: String
+    let reason: FailureReason
+}
+
+enum FailureReason: Equatable {
+    case expired              // 24時間経過
+    case maxRetriesExceeded   // リトライ上限
+    case conflict(String)     // サーバー側で既に無効（求人終了など）
+    case serverError(String)  // その他サーバーエラー
+    case unknown
+
+    var userMessage: String {
+        switch self {
+        case .expired:
+            return "操作の有効期限が切れました"
+        case .maxRetriesExceeded:
+            return "送信を繰り返しましたが失敗しました"
+        case .conflict(let msg):
+            return msg
+        case .serverError(let msg):
+            return msg
+        case .unknown:
+            return "不明なエラーが発生しました"
+        }
+    }
+}
+
 // MARK: - Offline Queue Manager
 // オフライン時のAPIリクエストをキューに保存し、接続復旧時に再送
 
@@ -9,6 +57,7 @@ class OfflineQueueManager: ObservableObject {
     static let shared = OfflineQueueManager()
 
     @Published var pendingCount: Int = 0
+    @Published var lastProcessResult: ProcessResult?
 
     private var queue: [QueuedRequest] = []
     private let maxQueueSize = 100
@@ -71,7 +120,7 @@ class OfflineQueueManager: ObservableObject {
         }
     }
 
-    /// キュー内のリクエストを順番に再送
+    /// キュー内のリクエストを順番に再送（各リクエスト独立処理）
     func processQueue() async {
         guard !isProcessing else { return }
         guard !queue.isEmpty else { return }
@@ -85,12 +134,14 @@ class OfflineQueueManager: ObservableObject {
         isProcessing = true
         defer { isProcessing = false }
 
+        let totalCount = queue.count
         #if DEBUG
-        print("[OfflineQueue] Processing queue (\(queue.count) requests)")
+        print("[OfflineQueue] Processing queue (\(totalCount) requests)")
         #endif
 
-        // キューのコピーを作成して順番に処理
         var remainingRequests: [QueuedRequest] = []
+        var succeededCount = 0
+        var failures: [QueueFailure] = []
 
         for var request in queue {
             guard NetworkMonitor.shared.isConnected else {
@@ -99,24 +150,54 @@ class OfflineQueueManager: ObservableObject {
                 continue
             }
 
+            // 24時間以上前のリクエストは期限切れとして破棄
+            if Date().timeIntervalSince(request.createdAt) > 86400 {
+                #if DEBUG
+                print("[OfflineQueue] Expired request dropped: \(request.method) \(request.endpoint)")
+                #endif
+                failures.append(QueueFailure(
+                    id: request.id,
+                    endpoint: request.endpoint,
+                    reason: .expired
+                ))
+                continue
+            }
+
             do {
                 try await replayRequest(request)
+                succeededCount += 1
                 #if DEBUG
                 print("[OfflineQueue] Successfully replayed: \(request.method) \(request.endpoint)")
                 #endif
             } catch {
+                let failureReason = classifyError(error, for: request)
+
+                // コンフリクトエラー（求人終了など）はリトライしない
+                if case .conflict = failureReason {
+                    failures.append(QueueFailure(
+                        id: request.id,
+                        endpoint: request.endpoint,
+                        reason: failureReason
+                    ))
+                    #if DEBUG
+                    print("[OfflineQueue] Conflict, dropping: \(request.method) \(request.endpoint) - \(failureReason.userMessage)")
+                    #endif
+                    continue
+                }
+
                 request.retryCount += 1
 
                 if request.retryCount < maxRetries {
-                    // エクスポネンシャルバックオフ
-                    let delay = UInt64(pow(2.0, Double(request.retryCount))) * 1_000_000_000
-                    try? await Task.sleep(nanoseconds: delay)
                     remainingRequests.append(request)
-
                     #if DEBUG
                     print("[OfflineQueue] Retry \(request.retryCount)/\(maxRetries) for: \(request.method) \(request.endpoint)")
                     #endif
                 } else {
+                    failures.append(QueueFailure(
+                        id: request.id,
+                        endpoint: request.endpoint,
+                        reason: .maxRetriesExceeded
+                    ))
                     #if DEBUG
                     print("[OfflineQueue] Dropped after \(maxRetries) retries: \(request.method) \(request.endpoint)")
                     #endif
@@ -127,6 +208,65 @@ class OfflineQueueManager: ObservableObject {
         queue = remainingRequests
         pendingCount = queue.count
         saveQueueToDisk()
+
+        // 処理結果を公開（残りキューに入ったものは「処理済み」とは数えない）
+        let processedCount = succeededCount + failures.count
+        if processedCount > 0 {
+            if failures.isEmpty {
+                lastProcessResult = .success(succeededCount)
+            } else if succeededCount > 0 {
+                lastProcessResult = .partialFailure(
+                    succeeded: succeededCount,
+                    failed: failures.count,
+                    failures: failures
+                )
+            } else {
+                lastProcessResult = .allFailed(failures.count, failures: failures)
+            }
+
+            #if DEBUG
+            if let result = lastProcessResult {
+                print("[OfflineQueue] Result: \(result.message)")
+            }
+            #endif
+        }
+    }
+
+    // MARK: - Error Classification
+
+    /// サーバーエラーを分類し、コンフリクト（求人終了等）を識別
+    private func classifyError(_ error: Error, for request: QueuedRequest) -> FailureReason {
+        guard let apiError = error as? APIError else {
+            return .unknown
+        }
+
+        switch apiError {
+        case .serverError(let message):
+            let lowered = message.lowercased()
+            // 求人応募のコンフリクト検出
+            let isJobApply = request.endpoint.contains("apply") || request.endpoint.contains("application")
+            let isConflict = lowered.contains("募集終了")
+                || lowered.contains("定員")
+                || lowered.contains("締め切り")
+                || lowered.contains("not available")
+                || lowered.contains("already applied")
+                || lowered.contains("closed")
+                || lowered.contains("expired")
+                || lowered.contains("no longer")
+
+            if isJobApply && isConflict {
+                return .conflict("この求人は既に募集が終了しているため、応募できませんでした")
+            }
+
+            // 一般的な409 Conflictパターン
+            if isConflict {
+                return .conflict(message)
+            }
+
+            return .serverError(message)
+        default:
+            return .unknown
+        }
     }
 
     /// キューを全てクリア

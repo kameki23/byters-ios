@@ -349,10 +349,37 @@ struct Qualification: Codable, Identifiable {
     let userId: String
     let type: String
     let name: String
+    let qualificationName: String?
+    let qualificationType: String?
     let status: String
     let expiryDate: String?
+    let obtainedDate: String?
     let rejectionReason: String?
     let createdAt: String?
+    let submittedAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, userId, type, name, qualificationName, qualificationType
+        case status, expiryDate, obtainedDate, rejectionReason, createdAt, submittedAt
+    }
+
+    // バックエンドは `qualification_name`/`qualification_type` を返し、`name`/`type` は無い。
+    // どちらの形でも壊れないよう寛容にデコードする。
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = (try? c.decode(String.self, forKey: .id)) ?? UUID().uuidString
+        userId = (try? c.decode(String.self, forKey: .userId)) ?? ""
+        qualificationName = try? c.decode(String.self, forKey: .qualificationName)
+        qualificationType = try? c.decode(String.self, forKey: .qualificationType)
+        name = (try? c.decode(String.self, forKey: .name)) ?? qualificationName ?? ""
+        type = (try? c.decode(String.self, forKey: .type)) ?? qualificationType ?? "other"
+        status = (try? c.decode(String.self, forKey: .status)) ?? "pending"
+        expiryDate = try? c.decode(String.self, forKey: .expiryDate)
+        obtainedDate = try? c.decode(String.self, forKey: .obtainedDate)
+        rejectionReason = try? c.decode(String.self, forKey: .rejectionReason)
+        createdAt = try? c.decode(String.self, forKey: .createdAt)
+        submittedAt = try? c.decode(String.self, forKey: .submittedAt)
+    }
 
     var typeDisplay: String {
         switch type {

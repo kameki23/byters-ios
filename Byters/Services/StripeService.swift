@@ -1,6 +1,7 @@
 import Foundation
 import UIKit
 import Stripe
+import StripePaymentSheet
 
 // MARK: - Stripe Service
 
@@ -162,6 +163,43 @@ class StripeService: NSObject, ObservableObject {
         }
     }
 
+    // MARK: - PaymentSheet（カード保存）
+
+    /// Stripe PaymentSheet を SetupIntent モードで表示し、カードを安全に保存する。
+    /// 生カード番号を自前で扱わないため raw-card-data 制約を受けず、PCI的にも安全。
+    /// - Parameter setupIntentClientSecret: バックエンドが発行した SetupIntent の client_secret
+    ///   （その SetupIntent は customer 紐付きで作成されるため、確定したカードはその顧客に保存される）
+    /// - Returns: 保存に成功したら true（キャンセルは StripeError.cancelled を throw）
+    func presentCardSetupSheet(setupIntentClientSecret: String) async throws -> Bool {
+        guard isConfigured else { throw StripeError.notConfigured }
+
+        var configuration = PaymentSheet.Configuration()
+        configuration.merchantDisplayName = "Byters"
+        configuration.allowsDelayedPaymentMethods = false
+
+        let paymentSheet = PaymentSheet(
+            setupIntentClientSecret: setupIntentClientSecret,
+            configuration: configuration
+        )
+
+        let presentingVC = authContext.authenticationPresentingViewController()
+
+        return try await withCheckedThrowingContinuation { continuation in
+            // paymentSheet を completion にキャプチャして表示中の解放を防ぐ
+            paymentSheet.present(from: presentingVC) { [paymentSheet] result in
+                _ = paymentSheet
+                switch result {
+                case .completed:
+                    continuation.resume(returning: true)
+                case .canceled:
+                    continuation.resume(throwing: StripeError.cancelled)
+                case .failed(let error):
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
     // MARK: - Payment Intent (for charges)
 
     /// Confirm a PaymentIntent to charge the customer
@@ -221,6 +259,13 @@ enum StripeError: LocalizedError {
     case serverError
     case cancelled
     case unknownError
+    case insufficientFunds
+    case expiredCard
+    case incorrectCvc
+    case cardDeclined
+    case processingError
+    case authenticationRequired
+    case networkError
 
     var errorDescription: String? {
         switch self {
@@ -236,6 +281,109 @@ enum StripeError: LocalizedError {
             return "キャンセルされました"
         case .unknownError:
             return "不明なエラーが発生しました"
+        case .insufficientFunds:
+            return "カードの残高が不足しています。別のカードをお試しください。"
+        case .expiredCard:
+            return "カードの有効期限が切れています。カード情報を更新してください。"
+        case .incorrectCvc:
+            return "セキュリティコードが正しくありません。"
+        case .cardDeclined:
+            return "カードが拒否されました。カード会社にお問い合わせください。"
+        case .processingError:
+            return "決済処理中にエラーが発生しました。しばらくしてから再度お試しください。"
+        case .authenticationRequired:
+            return "追加認証が必要です。"
+        case .networkError:
+            return "ネットワークに接続できません。接続状況を確認してから再度お試しください。"
         }
+    }
+
+    /// Whether this error is transient and can be retried
+    var isRetryable: Bool {
+        switch self {
+        case .processingError, .networkError, .serverError:
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Whether this error requires the user to change their payment method
+    var requiresCardChange: Bool {
+        switch self {
+        case .insufficientFunds, .expiredCard, .incorrectCvc, .cardDeclined:
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Map a Stripe SDK error or backend error to a specific StripeError case
+    static func from(_ error: Error) -> StripeError {
+        let nsError = error as NSError
+
+        // Check for network-level errors
+        if nsError.domain == NSURLErrorDomain {
+            return .networkError
+        }
+
+        // Check Stripe SDK error codes (STPErrorCode domain)
+        if nsError.domain == STPError.stripeDomain {
+            switch nsError.code {
+            case STPErrorCode.connectionError.rawValue:
+                return .networkError
+            case STPErrorCode.apiError.rawValue:
+                return .processingError
+            case STPErrorCode.invalidRequestError.rawValue:
+                return .invalidCard
+            case STPErrorCode.cardError.rawValue:
+                return .cardDeclined
+            case STPErrorCode.cancellationError.rawValue:
+                return .cancelled
+            default:
+                break
+            }
+        }
+
+        // Check the Stripe decline code from userInfo
+        if let declineCode = nsError.userInfo[STPError.stripeDeclineCodeKey] as? String {
+            switch declineCode {
+            case "insufficient_funds":
+                return .insufficientFunds
+            case "expired_card":
+                return .expiredCard
+            case "incorrect_cvc":
+                return .incorrectCvc
+            case "card_declined", "generic_decline", "do_not_honor":
+                return .cardDeclined
+            case "processing_error":
+                return .processingError
+            case "authentication_required":
+                return .authenticationRequired
+            default:
+                return .cardDeclined
+            }
+        }
+
+        // Check error code string in userInfo or localizedDescription for backend responses
+        let description = error.localizedDescription.lowercased()
+        if description.contains("insufficient_funds") || description.contains("残高") {
+            return .insufficientFunds
+        } else if description.contains("expired_card") || description.contains("有効期限") {
+            return .expiredCard
+        } else if description.contains("incorrect_cvc") || description.contains("cvc") {
+            return .incorrectCvc
+        } else if description.contains("card_declined") || description.contains("declined") {
+            return .cardDeclined
+        } else if description.contains("authentication_required") {
+            return .authenticationRequired
+        }
+
+        // If already a StripeError, return as-is
+        if let stripeError = error as? StripeError {
+            return stripeError
+        }
+
+        return .unknownError
     }
 }

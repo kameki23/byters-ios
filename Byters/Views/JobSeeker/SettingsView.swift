@@ -32,9 +32,9 @@ struct AppearanceSettingsView: View {
 
 struct JobSeekerNotificationSettingsView: View {
     @StateObject private var viewModel = NotificationSettingsViewModel()
-    @AppStorage("quiet_hours_enabled") private var quietHoursEnabled = false
-    @AppStorage("quiet_hours_start") private var quietHoursStart: Double = 22 * 3600 // 22:00
-    @AppStorage("quiet_hours_end") private var quietHoursEnd: Double = 7 * 3600   // 07:00
+    @AppStorage("quiet_hours_enabled") var quietHoursEnabled = false
+    @AppStorage("quiet_hours_start") var quietHoursStart: Double = 22 * 3600 // 22:00
+    @AppStorage("quiet_hours_end") var quietHoursEnd: Double = 7 * 3600   // 07:00
 
     private var startDate: Binding<Date> {
         Binding(
@@ -77,7 +77,13 @@ struct JobSeekerNotificationSettingsView: View {
 
             Section {
                 Button("設定を保存") {
-                    Task { await viewModel.saveSettings() }
+                    Task {
+                        await viewModel.saveSettings(
+                            quietHoursEnabled: quietHoursEnabled,
+                            quietHoursStart: quietHoursStart,
+                            quietHoursEnd: quietHoursEnd
+                        )
+                    }
                 }
                 .frame(maxWidth: .infinity)
                 .foregroundColor(.blue)
@@ -95,6 +101,16 @@ struct JobSeekerNotificationSettingsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task {
             await viewModel.loadSettings()
+            // サーバーから静音時間を復元
+            if let qEnabled = viewModel.settings.quietHoursEnabled {
+                quietHoursEnabled = qEnabled
+            }
+            if let qStart = viewModel.settings.quietHoursStart {
+                quietHoursStart = qStart
+            }
+            if let qEnd = viewModel.settings.quietHoursEnd {
+                quietHoursEnd = qEnd
+            }
         }
         .overlay {
             if viewModel.isLoading {
@@ -130,7 +146,7 @@ class NotificationSettingsViewModel: ObservableObject {
         isLoading = false
     }
 
-    func saveSettings() async {
+    func saveSettings(quietHoursEnabled: Bool = false, quietHoursStart: Double = 0, quietHoursEnd: Double = 0) async {
         message = nil
         do {
             settings = try await api.updateNotificationSettings(settings: [
@@ -138,7 +154,10 @@ class NotificationSettingsViewModel: ObservableObject {
                 "application_updates": settings.applicationUpdates,
                 "chat_messages": settings.chatMessages,
                 "reminders": settings.reminders,
-                "marketing": settings.marketing
+                "marketing": settings.marketing,
+                "quiet_hours_enabled": quietHoursEnabled,
+                "quiet_hours_start": quietHoursStart,
+                "quiet_hours_end": quietHoursEnd
             ])
             message = "保存しました"
             isError = false
@@ -531,7 +550,7 @@ struct TimesheetAdjustmentRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text(adjustment.jobTitle)
+                Text(adjustment.jobTitle ?? "不明")
                     .font(.subheadline)
                     .fontWeight(.medium)
 
@@ -551,7 +570,7 @@ struct TimesheetAdjustmentRow: View {
                     Text("元の時間:")
                         .font(.caption)
                         .foregroundColor(.gray)
-                    Text("\(adjustment.originalCheckIn) - \(adjustment.originalCheckOut)")
+                    Text("\(adjustment.originalCheckIn ?? "--:--") - \(adjustment.originalCheckOut ?? "--:--")")
                         .font(.caption)
                 }
 
@@ -567,7 +586,7 @@ struct TimesheetAdjustmentRow: View {
                 }
             }
 
-            Text("理由: \(adjustment.reason)")
+            Text("理由: \(adjustment.reason ?? "-")")
                 .font(.caption)
                 .foregroundColor(.gray)
         }
@@ -575,16 +594,16 @@ struct TimesheetAdjustmentRow: View {
     }
 
     private var statusText: String {
-        switch adjustment.status {
+        switch adjustment.status ?? "" {
         case "pending": return "審査中"
         case "approved": return "承認"
         case "rejected": return "却下"
-        default: return adjustment.status
+        default: return adjustment.status ?? "不明"
         }
     }
 
     private var statusColor: Color {
-        switch adjustment.status {
+        switch adjustment.status ?? "" {
         case "pending": return .orange
         case "approved": return .green
         case "rejected": return .red
@@ -1362,7 +1381,7 @@ struct FeedbackHistoryView: View {
 struct TermsOfServiceView: View {
     var body: some View {
         WebPageView(
-            url: URL(string: "\(StripeConfig.apiBaseURL.replacingOccurrences(of: "/api", with: ""))/terms")!,
+            url: URL(string: "https://byters.jp/terms")!,
             title: "利用規約"
         )
     }
@@ -1373,7 +1392,7 @@ struct TermsOfServiceView: View {
 struct PrivacyPolicyView: View {
     var body: some View {
         WebPageView(
-            url: URL(string: "\(StripeConfig.apiBaseURL.replacingOccurrences(of: "/api", with: ""))/privacy")!,
+            url: URL(string: "https://byters.jp/privacy")!,
             title: "プライバシーポリシー"
         )
     }

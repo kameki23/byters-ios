@@ -28,7 +28,7 @@ struct FavoritesView: View {
                         ForEach(viewModel.favorites) { favorite in
                             NavigationLink(destination: JobDetailView(jobId: favorite.jobId)) {
                                 FavoriteJobCard(favorite: favorite) {
-                                    Task { await viewModel.removeFavorite(jobId: favorite.jobId) }
+                                    viewModel.removeFavorite(jobId: favorite.jobId)
                                 }
                             }
                             .buttonStyle(.plain)
@@ -51,17 +51,11 @@ struct FavoritesView: View {
 
 struct EmptyFavoritesView: View {
     var body: some View {
-        VStack(spacing: 16) {
-            Image(systemName: "heart.slash")
-                .font(.system(size: 48))
-                .foregroundColor(.gray)
-            Text("お気に入りがありません")
-                .font(.headline)
-                .foregroundColor(.gray)
-            Text("気になる求人をお気に入りに追加しましょう")
-                .font(.subheadline)
-                .foregroundColor(.gray.opacity(0.8))
-        }
+        EnhancedEmptyStateView(
+            icon: "heart.slash",
+            title: "お気に入りの求人はまだありません",
+            message: "気になる求人をハートボタンで保存しましょう"
+        )
         .padding()
     }
 }
@@ -162,12 +156,23 @@ class FavoritesViewModel: ObservableObject {
         isLoading = false
     }
 
-    func removeFavorite(jobId: String) async {
-        do {
-            _ = try await api.removeFavoriteJob(jobId: jobId)
-            favorites.removeAll { $0.jobId == jobId }
-        } catch {
-            errorMessage = "お気に入りの削除に失敗しました"
+    func removeFavorite(jobId: String) {
+        // 即座にUI更新
+        let removed = favorites.filter { $0.jobId == jobId }
+        favorites.removeAll { $0.jobId == jobId }
+        HapticManager.impact(.light)
+
+        // バックグラウンドでAPI同期
+        Task(priority: .utility) {
+            do {
+                _ = try await api.removeFavoriteJob(jobId: jobId)
+            } catch {
+                // ロールバック
+                await MainActor.run {
+                    favorites.append(contentsOf: removed)
+                    errorMessage = "お気に入りの削除に失敗しました"
+                }
+            }
         }
     }
 }

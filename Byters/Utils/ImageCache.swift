@@ -13,8 +13,8 @@ final class ImageCache {
     private let maxDiskCacheAge: TimeInterval = 7 * 24 * 60 * 60 // 7 days
 
     private init() {
-        memoryCache.countLimit = 150
-        memoryCache.totalCostLimit = 80 * 1024 * 1024 // 80 MB
+        memoryCache.countLimit = 300 // 画像キャッシュ増加で再読込削減
+        memoryCache.totalCostLimit = 120 * 1024 * 1024 // 120 MB
 
         let cacheDir = fileManager.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? fileManager.temporaryDirectory
@@ -122,19 +122,49 @@ final class ImageCache {
         try? fileManager.removeItem(at: diskCacheURL)
         try? fileManager.createDirectory(at: diskCacheURL, withIntermediateDirectories: true)
     }
+
+    /// 画像がダウンサンプリング必要かを判定
+    func needsDownsampling(data: Data, maxSize: CGFloat) -> Bool {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = props[kCGImagePropertyPixelWidth] as? CGFloat,
+              let height = props[kCGImagePropertyPixelHeight] as? CGFloat else {
+            return false
+        }
+        return width > maxSize || height > maxSize
+    }
+
+    // MARK: - Image Downsampling
+
+    /// CGImageSourceでダウンサンプリング（メモリ効率が最も高い方式）
+    static func downsample(data: Data, maxPixelSize: CGFloat) -> UIImage? {
+        let options: [CFString: Any] = [
+            kCGImageSourceShouldCache: false,
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
+        ]
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            return UIImage(data: data)
+        }
+        return UIImage(cgImage: cgImage)
+    }
 }
 
 // MARK: - CachedAsyncImage
 
 struct CachedAsyncImage<Placeholder: View>: View {
     let url: URL
+    let targetSize: CGFloat
     let placeholder: () -> Placeholder
 
     @State private var uiImage: UIImage?
     @State private var isLoading = true
 
-    init(url: URL, @ViewBuilder placeholder: @escaping () -> Placeholder) {
+    init(url: URL, targetSize: CGFloat = 600, @ViewBuilder placeholder: @escaping () -> Placeholder) {
         self.url = url
+        self.targetSize = targetSize
         self.placeholder = placeholder
     }
 
@@ -163,6 +193,7 @@ struct CachedAsyncImage<Placeholder: View>: View {
         }
 
         // Move disk I/O and network off the main thread
+        let size = targetSize
         let result: UIImage? = await Task.detached(priority: .userInitiated) {
             // Check disk cache
             if let cached = ImageCache.shared.image(for: key) {
@@ -174,8 +205,14 @@ struct CachedAsyncImage<Placeholder: View>: View {
                 let (data, response) = try await URLSession.shared.data(from: url)
 
                 guard let httpResponse = response as? HTTPURLResponse,
-                      httpResponse.statusCode == 200,
-                      let downloaded = UIImage(data: data) else {
+                      httpResponse.statusCode == 200 else {
+                    return nil
+                }
+
+                // ダウンサンプリングしてメモリ・帯域を節約
+                guard let downloaded = ImageCache.shared.needsDownsampling(data: data, maxSize: size)
+                        ? ImageCache.downsample(data: data, maxPixelSize: size)
+                        : UIImage(data: data) else {
                     return nil
                 }
 

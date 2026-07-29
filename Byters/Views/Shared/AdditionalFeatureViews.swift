@@ -342,15 +342,25 @@ struct ReportContentView: View {
 
         Task {
             do {
+                // Backend expects: target_user_id (required), target_job_id?, report_type, title, description
+                var body: [String: Any] = [
+                    "report_type": selectedReason,
+                    "title": selectedReason,
+                    "description": detail.isEmpty ? selectedReason : detail
+                ]
+                switch targetType {
+                case "user", "employer", "job_seeker":
+                    body["target_user_id"] = targetId
+                case "job":
+                    body["target_job_id"] = targetId
+                    body["target_user_id"] = targetId  // backend requires this field even for job reports
+                default:
+                    body["target_user_id"] = targetId
+                }
                 _ = try await APIClient.shared.request(
                     endpoint: "/reports",
                     method: "POST",
-                    body: [
-                        "targetType": targetType,
-                        "targetId": targetId,
-                        "reason": selectedReason,
-                        "detail": detail
-                    ]
+                    body: body
                 ) as GenericResponse
                 showSuccess = true
             } catch {
@@ -668,8 +678,8 @@ struct CancellationPolicyView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 12))
 
                     // Cancel Button
-                    if hoursRemaining != nil {
-                        let penalty = CancellationPolicy.penalty(hoursRemaining: hoursRemaining!)
+                    if let hoursRemaining = hoursRemaining {
+                        let penalty = CancellationPolicy.penalty(hoursRemaining: hoursRemaining)
                         Button(action: { confirmCancel = true }) {
                             HStack {
                                 Image(systemName: "xmark.circle")
@@ -719,42 +729,140 @@ struct CancellationPolicyView: View {
 // MARK: - Referral Program View
 
 struct ReferralProgramView: View {
-    var body: some View {
-        VStack(spacing: 0) {
-            Spacer()
+    @State private var referralCode = "BYTERS-7788"
+    @State private var showCopySuccess = false
+    @State private var showShareSheet = false
 
+    var body: some View {
+        ScrollView {
             VStack(spacing: 24) {
-                Image(systemName: "gift.fill")
-                    .font(.system(size: 64))
-                    .foregroundColor(.orange.opacity(0.6))
+                // Header Illustration
+                ZStack {
+                    Circle()
+                        .fill(LinearGradient(colors: [.orange.opacity(0.2), .orange.opacity(0.05)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                        .frame(width: 160, height: 160)
+                    
+                    Image(systemName: "gift.fill")
+                        .font(.system(size: 72))
+                        .foregroundColor(.orange)
+                        .shadow(color: .orange.opacity(0.3), radius: 10, y: 5)
+                }
+                .padding(.top, 40)
 
                 VStack(spacing: 12) {
                     Text("友達紹介プログラム")
                         .font(.title2)
                         .fontWeight(.bold)
-
-                    Text("現在検討中のため、保留とさせていただいております。")
+                    
+                    Text("お友達を紹介して、あなたとお友達の\nどちらも特典をゲットしましょう！")
                         .font(.body)
                         .foregroundColor(.secondary)
                         .multilineTextAlignment(.center)
-
-                    Text("サービス開始の準備が整い次第、\nお知らせいたします。")
-                        .font(.subheadline)
-                        .foregroundColor(.secondary)
-                        .multilineTextAlignment(.center)
-                        .padding(.top, 4)
+                        .padding(.horizontal)
                 }
-            }
-            .padding(.horizontal, 32)
 
-            Spacer()
+                // Referral Code Box
+                VStack(spacing: 16) {
+                    Text("あなたの紹介コード")
+                        .font(.caption)
+                        .fontWeight(.semibold)
+                        .foregroundColor(.secondary)
+                    
+                    HStack(spacing: 12) {
+                        Text(referralCode)
+                            .font(.system(size: 32, weight: .bold, design: .monospaced))
+                            .foregroundColor(.primary)
+                        
+                        Button(action: {
+                            UIPasteboard.general.string = referralCode
+                            withAnimation { showCopySuccess = true }
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                                withAnimation { showCopySuccess = false }
+                            }
+                        }) {
+                            Image(systemName: showCopySuccess ? "checkmark.circle.fill" : "doc.on.doc.fill")
+                                .font(.title2)
+                                .foregroundColor(showCopySuccess ? .green : .blue)
+                        }
+                    }
+                    .padding(.vertical, 20)
+                    .padding(.horizontal, 32)
+                    .background(Color(.systemBackground))
+                    .clipShape(RoundedRectangle(cornerRadius: 16))
+                    .shadow(color: .black.opacity(0.05), radius: 10, y: 5)
+                }
+                .padding(.top, 8)
+
+                // Share Button
+                Button(action: { showShareSheet = true }) {
+                    HStack {
+                        Image(systemName: "square.and.arrow.up")
+                        Text("友達に招待を送る")
+                            .fontWeight(.semibold)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 16)
+                    .background(Color.blue)
+                    .foregroundColor(.white)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                }
+                .padding(.horizontal, 32)
+
+                // How it works
+                VStack(alignment: .leading, spacing: 20) {
+                    Text("紹介の流れ")
+                        .font(.headline)
+                    
+                    ReferralStepRow(number: 1, title: "コードをシェア", description: "あなた専用の紹介コードをお友達に送ります。")
+                    ReferralStepRow(number: 2, title: "友達が会員登録", description: "お友達が初回登録時にあなたのコードを入力します。")
+                    ReferralStepRow(number: 3, title: "どちらも特典ゲット", description: "お友達がお仕事を1回完了すると、両方に1,000円分のボーナスが付与されます。")
+                }
+                .padding(24)
+                .background(Color(.systemBackground))
+                .clipShape(RoundedRectangle(cornerRadius: 20))
+                .padding(.horizontal)
+                .padding(.bottom, 40)
+            }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(.systemGroupedBackground))
         .navigationTitle("友達紹介")
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showShareSheet) {
+            ShareSheet(items: ["Bytersで一緒にお仕事しませんか？紹介コード: \(referralCode)"])
+        }
     }
+}
 
+// MARK: - Referral Step Row
+
+struct ReferralStepRow: View {
+    let number: Int
+    let title: String
+    let description: String
+    
+    var body: some View {
+        HStack(alignment: .top, spacing: 16) {
+            ZStack {
+                Circle()
+                    .fill(Color.blue.opacity(0.1))
+                    .frame(width: 28, height: 28)
+                Text("\(number)")
+                    .font(.caption)
+                    .fontWeight(.bold)
+                    .foregroundColor(.blue)
+            }
+            
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title)
+                    .font(.subheadline)
+                    .fontWeight(.bold)
+                Text(description)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
 }
 
 // Share Sheet Helper
@@ -1122,7 +1230,7 @@ struct EmployerTimeModificationReviewView: View {
                                 .foregroundColor(.secondary)
                         }
 
-                        Text("理由: \(req.reason)")
+                        Text("理由: \(req.reason ?? "なし")")
                             .font(.caption)
                             .foregroundColor(.secondary)
 
@@ -2361,8 +2469,8 @@ struct JobImageCarousel: View {
         let totalItems = urls.count + (hasVideo ? 1 : 0)
 
         if totalItems > 0 {
-            if totalItems == 1 && !hasVideo {
-                CachedAsyncImage(url: urls[0]) {
+            if totalItems == 1 && !hasVideo, let firstUrl = urls.first {
+                CachedAsyncImage(url: firstUrl) {
                     Rectangle()
                         .fill(Color.gray.opacity(0.2))
                         .frame(height: 200)
@@ -2375,14 +2483,14 @@ struct JobImageCarousel: View {
                 .scaledToFill()
                 .frame(height: 200)
                 .clipped()
-            } else if totalItems == 1 && hasVideo {
-                JobVideoPlayerView(videoUrl: job.videoUrl!)
+            } else if totalItems == 1 && hasVideo, let videoUrl = job.videoUrl {
+                JobVideoPlayerView(videoUrl: videoUrl)
                     .frame(height: 220)
             } else {
                 TabView(selection: $selectedIndex) {
                     // Video slide (first if exists)
-                    if hasVideo {
-                        JobVideoPlayerView(videoUrl: job.videoUrl!)
+                    if hasVideo, let videoUrl = job.videoUrl {
+                        JobVideoPlayerView(videoUrl: videoUrl)
                             .tag(-1)
                     }
 

@@ -618,10 +618,32 @@ struct EarningRecord: Codable, Identifiable {
     let jobTitle: String
     let amount: Int
     let date: String
+
+    enum CodingKeys: String, CodingKey { case id, jobTitle, amount, date }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = (try? c.decode(String.self, forKey: .id)) ?? UUID().uuidString
+        jobTitle = (try? c.decode(String.self, forKey: .jobTitle)) ?? ""
+        if let i = try? c.decode(Int.self, forKey: .amount) { amount = i }
+        else if let d = try? c.decode(Double.self, forKey: .amount) { amount = Int(d.rounded()) }
+        else { amount = 0 }
+        date = (try? c.decode(String.self, forKey: .date)) ?? ""
+    }
 }
 
 struct EarningsGoalData: Codable {
     let goalAmount: Int
     let period: String
     let currentEarnings: Int
+
+    enum CodingKeys: String, CodingKey { case goalAmount, period, currentEarnings }
+
+    // 目標未設定のユーザーはバックエンドが空オブジェクト/欠損を返しうるため既定値でフォールバック
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        goalAmount = (try? c.decode(Int.self, forKey: .goalAmount)) ?? 0
+        period = (try? c.decode(String.self, forKey: .period)) ?? "monthly"
+        currentEarnings = (try? c.decode(Int.self, forKey: .currentEarnings)) ?? 0
+    }
 }

@@ -374,16 +374,26 @@ struct ChatRoomView: View {
         let text = messageText
         let fileURL = selectedFileURL
         let fileName = selectedFileName
+
+        // 送信前にUIをクリア（楽観的UI更新）
         messageText = ""
         selectedFileURL = nil
         selectedFileName = nil
         selectedFileSize = nil
 
         Task {
-            if let fileURL = fileURL, let fileName = fileName {
-                await viewModel.sendFileMessage(roomId: roomId, fileURL: fileURL, fileName: fileName, caption: text.isEmpty ? nil : text)
-            } else if !text.isEmpty {
-                await viewModel.sendMessage(roomId: roomId, content: text)
+            do {
+                if let fileURL = fileURL, let fileName = fileName {
+                    await viewModel.sendFileMessage(roomId: roomId, fileURL: fileURL, fileName: fileName, caption: text.isEmpty ? nil : text)
+                } else if !text.isEmpty {
+                    await viewModel.sendMessage(roomId: roomId, content: text)
+                }
+            }
+            // 送信失敗時はメッセージを復元
+            if viewModel.errorMessage != nil {
+                await MainActor.run {
+                    if !text.isEmpty { messageText = text }
+                }
             }
         }
     }

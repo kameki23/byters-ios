@@ -63,7 +63,12 @@ class SocialAuthService {
         return true
     }
 
+    private var isSDKInitialized = false
+
     func setupSDKs() {
+        guard !isSDKInitialized else { return }
+        isSDKInitialized = true
+
         if SocialAuthService.isLineConfigured,
            let channelID = Bundle.main.object(forInfoDictionaryKey: "LineChannelID") as? String {
             LoginManager.shared.setup(channelID: channelID, universalLinkURL: nil)

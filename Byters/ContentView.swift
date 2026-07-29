@@ -52,19 +52,14 @@ struct ContentView: View {
                 AuthView()
             }
         }
-        .offlineBanner()
         .preferredColorScheme(appState.colorScheme)
-        .animation(.easeInOut(duration: 0.25), value: authManager.isAuthenticated)
+        .animation(.easeOut(duration: 0.15), value: authManager.isAuthenticated)
         .onChange(of: authManager.isAuthenticated) { _, newValue in
             if newValue {
                 appState.navigateToDefaultPage(userType: authManager.userType)
             }
         }
         .task {
-            // バックグラウンドで非同期チェック（UIをブロックしない）
-            Task.detached(priority: .utility) {
-                await self.checkAPIHealth()
-            }
             Task.detached(priority: .utility) {
                 await self.checkForceUpdate()
             }
@@ -257,18 +252,11 @@ struct EmailVerificationView: View {
 struct OnboardingView: View {
     @EnvironmentObject var authManager: AuthManager
     @State private var name = ""
-    @State private var prefecture = ""
-    @State private var birthDate = Calendar.current.date(byAdding: .year, value: -20, to: Date()) ?? Date()
     @State private var isLoading = false
     @State private var currentStep = 0
-    @State private var ageError: String?
     @State private var saveError: String?
 
-    private let totalSteps = 5
-
-    private var age: Int {
-        Calendar.current.dateComponents([.year], from: birthDate, to: Date()).year ?? 0
-    }
+    private let totalSteps = 2
 
     var body: some View {
         ZStack {
@@ -289,7 +277,7 @@ struct OnboardingView: View {
                 Spacer()
 
                 if currentStep == 0 {
-                    // Feature Highlights
+                    // Feature Highlights（タイミー同等の簡潔な紹介）
                     VStack(spacing: 20) {
                         Text("Bytersでできること")
                             .font(.title2)
@@ -300,69 +288,25 @@ struct OnboardingView: View {
                             OnboardingFeatureCard(
                                 icon: "magnifyingglass",
                                 title: "求人を検索",
-                                description: "あなたにぴったりの短期バイトを見つけよう"
+                                description: "面接なし・履歴書不要で今すぐ働ける"
                             )
 
                             OnboardingFeatureCard(
                                 icon: "qrcode",
                                 title: "QRで出退勤",
-                                description: "QRコードをスキャンして出勤・退勤を記録"
+                                description: "QRコードをスキャンするだけで完了"
                             )
 
                             OnboardingFeatureCard(
                                 icon: "yensign.circle",
-                                title: "報酬を受け取る",
-                                description: "お仕事完了後にすぐ報酬をゲット"
+                                title: "すぐに報酬",
+                                description: "お仕事完了後すぐにお金が届く"
                             )
                         }
                         .padding(.horizontal, 32)
                     }
-                } else if currentStep == 1 {
-                    // Welcome
-                    VStack(spacing: 16) {
-                        Image(systemName: "hand.wave.fill")
-                            .font(.system(size: 60))
-                            .foregroundColor(.white)
-                        Text("ようこそ！")
-                            .font(.largeTitle)
-                            .fontWeight(.bold)
-                            .foregroundColor(.white)
-                        Text("Bytersを使い始めるために\nプロフィールを設定しましょう")
-                            .font(.body)
-                            .foregroundColor(.white.opacity(0.9))
-                            .multilineTextAlignment(.center)
-                    }
-                } else if currentStep == 2 {
-                    // Birthday / Age verification
-                    VStack(spacing: 16) {
-                        Image(systemName: "calendar")
-                            .font(.system(size: 40))
-                            .foregroundColor(.white)
-                        Text("生年月日を入力してください")
-                            .font(.title2)
-                            .fontWeight(.bold)
-                            .foregroundColor(.white)
-                        Text("本サービスは18歳以上の方がご利用いただけます")
-                            .font(.caption)
-                            .foregroundColor(.white.opacity(0.8))
-
-                        DatePicker("生年月日", selection: $birthDate, in: ...Date(), displayedComponents: .date)
-                            .datePickerStyle(.wheel)
-                            .labelsHidden()
-                            .environment(\.locale, Locale(identifier: "ja_JP"))
-                            .background(Color.white.opacity(0.15))
-                            .clipShape(RoundedRectangle(cornerRadius: 12))
-                            .padding(.horizontal, 32)
-
-                        if let error = ageError {
-                            Text(error)
-                                .font(.caption)
-                                .foregroundColor(.yellow)
-                                .fontWeight(.semibold)
-                        }
-                    }
-                } else if currentStep == 3 {
-                    // Name
+                } else {
+                    // Step 1: Name only（タイミー同等の最小限入力）
                     VStack(spacing: 16) {
                         Image(systemName: "person.fill")
                             .font(.system(size: 40))
@@ -371,25 +315,14 @@ struct OnboardingView: View {
                             .font(.title2)
                             .fontWeight(.bold)
                             .foregroundColor(.white)
+                        Text("あとから変更できます")
+                            .font(.caption)
+                            .foregroundColor(.white.opacity(0.7))
                         TextField("名前", text: $name)
                             .textFieldStyle(RoundedBorderTextFieldStyle())
                             .submitLabel(.done)
                             .padding(.horizontal, 40)
-                    }
-                } else {
-                    // Prefecture
-                    VStack(spacing: 16) {
-                        Image(systemName: "mappin.circle.fill")
-                            .font(.system(size: 40))
-                            .foregroundColor(.white)
-                        Text("お住まいの地域")
-                            .font(.title2)
-                            .fontWeight(.bold)
-                            .foregroundColor(.white)
-                        TextField("都道府県", text: $prefecture)
-                            .textFieldStyle(RoundedBorderTextFieldStyle())
-                            .submitLabel(.done)
-                            .padding(.horizontal, 40)
+                            .onSubmit { if !name.isEmpty { completeOnboarding() } }
                     }
                 }
 
@@ -412,20 +345,13 @@ struct OnboardingView: View {
                         .foregroundColor(.blue)
                         .clipShape(RoundedRectangle(cornerRadius: 12))
                     }
-                    .disabled(isLoading || (currentStep == 3 && name.isEmpty))
-                    .opacity((currentStep == 3 && name.isEmpty) ? 0.5 : 1.0)
+                    .disabled(isLoading || (currentStep == 1 && name.isEmpty))
+                    .opacity((currentStep == 1 && name.isEmpty) ? 0.5 : 1.0)
 
                     if let error = saveError {
                         Text(error)
                             .font(.caption)
                             .foregroundColor(.red)
-                    }
-
-                    if currentStep > 1 && currentStep != 2 {
-                        Button(action: skipOnboarding) {
-                            Text("スキップ")
-                                .foregroundColor(.white.opacity(0.7))
-                        }
                     }
                 }
                 .padding(.horizontal, 32)
@@ -435,15 +361,6 @@ struct OnboardingView: View {
     }
 
     private func nextStep() {
-        if currentStep == 2 {
-            // Age verification
-            if age < 18 {
-                ageError = "18歳未満の方はご利用いただけません"
-                return
-            }
-            ageError = nil
-        }
-
         if currentStep < totalSteps - 1 {
             withAnimation { currentStep += 1 }
         } else {
@@ -454,29 +371,25 @@ struct OnboardingView: View {
     private func completeOnboarding() {
         isLoading = true
         saveError = nil
+        // 即座にオンボーディング完了としてUI遷移（楽観的UI）
+        UserDefaults.standard.set(true, forKey: "onboarding_completed")
+
         Task {
             do {
                 let updated = try await APIClient.shared.updateProfile(
                     name: name.isEmpty ? nil : name,
                     phone: nil,
                     bio: nil,
-                    prefecture: prefecture.isEmpty ? nil : prefecture,
+                    prefecture: nil,
                     city: nil
                 )
                 authManager.currentUser = updated
                 authManager.cacheCurrentUser()
-                UserDefaults.standard.set(true, forKey: "onboarding_completed")
             } catch {
-                saveError = "プロフィールの保存に失敗しました。もう一度お試しください。"
+                // 名前保存に失敗してもオンボーディングは完了扱い（次回設定で再試行）
+                saveError = "プロフィールの保存に失敗しました。設定から後で入力できます。"
             }
             isLoading = false
-        }
-    }
-
-    private func skipOnboarding() {
-        UserDefaults.standard.set(true, forKey: "onboarding_completed")
-        Task {
-            await authManager.checkAuthStatus()
         }
     }
 }
