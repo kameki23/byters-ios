@@ -3202,12 +3202,28 @@ struct IdentityVerificationView: View {
             if viewModel.verification?.status == nil
                 || viewModel.verification?.status == "none"
                 || showResubmitForm {
+                Section {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("以下のいずれかの本人確認書類の提出が必要です")
+                            .font(.caption)
+                            .fontWeight(.semibold)
+                            .foregroundColor(.secondary)
+                        ForEach(["運転免許証", "パスポート", "マイナンバーカード", "在留カード", "特別永住者証明書"], id: \.self) { doc in
+                            Label(doc, systemImage: "checkmark.circle")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+
                 Section(showResubmitForm ? "再提出" : "書類を提出") {
                     Picker("書類の種類", selection: $documentType) {
                         Text("運転免許証").tag("drivers_license")
-                        Text("マイナンバーカード").tag("my_number_card")
                         Text("パスポート").tag("passport")
+                        Text("マイナンバーカード").tag("mynumber_card")
                         Text("在留カード").tag("residence_card")
+                        Text("特別永住者証明書").tag("special_permanent_resident")
                     }
                 }
 
@@ -3339,9 +3355,10 @@ struct IdentityVerificationView: View {
     private func documentTypeDisplay(_ type: String) -> String {
         switch type {
         case "drivers_license": return "運転免許証"
-        case "my_number_card": return "マイナンバーカード"
+        case "mynumber_card", "my_number_card": return "マイナンバーカード"
         case "passport": return "パスポート"
         case "residence_card": return "在留カード"
+        case "special_permanent_resident": return "特別永住者証明書"
         default: return type
         }
     }
