@@ -233,7 +233,7 @@ struct MyPageView: View {
 
                         // Referral Section
                         MenuSection(title: "友達紹介") {
-                            MenuNavRow(icon: "person.2.fill", iconColor: .orange, title: "友達を招待して特典GET") {
+                            MenuNavRow(icon: "person.2.fill", iconColor: .orange, title: "友達を招待する") {
                                 navigationPath.append(MyPageDestination.referralProgram)
                             }
                         }

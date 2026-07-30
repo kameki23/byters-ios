@@ -742,7 +742,7 @@ struct ReferralProgramView: View {
                         .fill(LinearGradient(colors: [.orange.opacity(0.2), .orange.opacity(0.05)], startPoint: .topLeading, endPoint: .bottomTrailing))
                         .frame(width: 160, height: 160)
                     
-                    Image(systemName: "gift.fill")
+                    Image(systemName: "person.2.fill")
                         .font(.system(size: 72))
                         .foregroundColor(.orange)
                         .shadow(color: .orange.opacity(0.3), radius: 10, y: 5)
@@ -753,8 +753,8 @@ struct ReferralProgramView: View {
                     Text("友達紹介プログラム")
                         .font(.title2)
                         .fontWeight(.bold)
-                    
-                    Text("お友達を紹介して、あなたとお友達の\nどちらも特典をゲットしましょう！")
+
+                    Text("お友達をBytersに招待しましょう！")
                         .font(.body)
                         .foregroundColor(.secondary)
                         .multilineTextAlignment(.center)
@@ -815,7 +815,7 @@ struct ReferralProgramView: View {
                     
                     ReferralStepRow(number: 1, title: "コードをシェア", description: "あなた専用の紹介コードをお友達に送ります。")
                     ReferralStepRow(number: 2, title: "友達が会員登録", description: "お友達が初回登録時にあなたのコードを入力します。")
-                    ReferralStepRow(number: 3, title: "どちらも特典ゲット", description: "お友達がお仕事を1回完了すると、両方に1,000円分のボーナスが付与されます。")
+                    ReferralStepRow(number: 3, title: "一緒にお仕事", description: "お友達がBytersでお仕事を始められます。")
                 }
                 .padding(24)
                 .background(Color(.systemBackground))
