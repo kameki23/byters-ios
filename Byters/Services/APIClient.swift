@@ -590,9 +590,11 @@ class APIClient {
         let keyword = (search?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
 
         var queryParams: [String] = []
-        // 注意: バックエンドの自由文検索パラメータ `search` は現状フィルタが機能せず
-        // 「該当語でも0件」になる（`prefecture`/`category` は正常）。そのため
-        // キーワードはサーバに送らず、取得結果をクライアント側で絞り込む。
+        // キーワードはサーバへ送る（backendが求人title/descriptionを検索する）。
+        // 併せてクライアント側でも applyKeyword で補助的に絞り込む。
+        if let keyword = keyword {
+            queryParams.append("search=\(keyword.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "")")
+        }
         if let prefecture = prefecture, !prefecture.isEmpty {
             queryParams.append("prefecture=\(prefecture.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "")")
         }
