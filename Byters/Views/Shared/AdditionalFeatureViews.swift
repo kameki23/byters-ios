@@ -2070,13 +2070,30 @@ struct CSVExportView: View {
                     .disabled(viewModel.isExporting)
                 }
 
-                if viewModel.exportSuccess {
+                if viewModel.exportSuccess, viewModel.exportedFileURL != nil {
                     Section {
                         HStack {
                             Image(systemName: "checkmark.circle.fill")
                                 .foregroundColor(.green)
                             Text("エクスポートが完了しました")
                                 .foregroundColor(.green)
+                        }
+                        Button(action: { viewModel.showShareSheet = true }) {
+                            HStack {
+                                Image(systemName: "square.and.arrow.up")
+                                Text("CSVを共有・保存")
+                            }
+                        }
+                    }
+                }
+
+                if let errorMessage = viewModel.errorMessage {
+                    Section {
+                        HStack {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundColor(.orange)
+                            Text(errorMessage)
+                                .foregroundColor(.orange)
                         }
                     }
                 }
@@ -2086,6 +2103,11 @@ struct CSVExportView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("閉じる") { dismiss() }
+                }
+            }
+            .sheet(isPresented: $viewModel.showShareSheet) {
+                if let url = viewModel.exportedFileURL {
+                    ShareSheet(items: [url])
                 }
             }
         }
@@ -2099,6 +2121,9 @@ class CSVExportViewModel: ObservableObject {
     @Published var dateTo = Date()
     @Published var isExporting = false
     @Published var exportSuccess = false
+    @Published var exportedFileURL: URL?
+    @Published var showShareSheet = false
+    @Published var errorMessage: String?
 
     func applyPreset(_ preset: String) {
         let calendar = Calendar.current
@@ -2120,13 +2145,26 @@ class CSVExportViewModel: ObservableObject {
 
     func export() async {
         isExporting = true
+        errorMessage = nil
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd"
         let dateRange = "\(formatter.string(from: dateFrom))~\(formatter.string(from: dateTo))"
         do {
-            _ = try await APIClient.shared.requestCSVExport(type: selectedType.rawValue, dateRange: dateRange)
+            let response = try await APIClient.shared.requestCSVExport(type: selectedType.rawValue, dateRange: dateRange)
+            guard let base64 = response.contentBase64,
+                  let data = Data(base64Encoded: base64) else {
+                errorMessage = "エクスポートデータの取得に失敗しました"
+                isExporting = false
+                return
+            }
+            let filename = response.filename ?? "export_\(selectedType.rawValue).csv"
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
+            try data.write(to: url)
+            exportedFileURL = url
             exportSuccess = true
+            showShareSheet = true
         } catch {
+            errorMessage = "エクスポートに失敗しました"
             #if DEBUG
             print("CSV export error: \(error)")
             #endif

@@ -4707,6 +4707,7 @@ class EmployerTimesheetViewModel: ObservableObject {
 struct EmployerDetailedAnalyticsView: View {
     @StateObject private var viewModel = EmployerFinanceViewModel()
     @State private var selectedPeriod = "month"
+    @State private var analytics: EmployerDetailedAnalytics?
 
     var body: some View {
         ScrollView {
@@ -4720,12 +4721,12 @@ struct EmployerDetailedAnalyticsView: View {
                 .pickerStyle(SegmentedPickerStyle())
                 .padding(.horizontal)
 
-                // Summary Cards
+                // Summary Cards (実データ)
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
-                    AnalyticsCard(title: "総応募数", value: "\(viewModel.thisMonthHires * 3)", icon: "person.2.fill", color: .blue, trend: "+12%")
-                    AnalyticsCard(title: "採用率", value: "\(min(100, viewModel.thisMonthHires > 0 ? 67 : 0))%", icon: "checkmark.circle.fill", color: .green, trend: "+5%")
-                    AnalyticsCard(title: "平均応募時間", value: "2.3h", icon: "clock.fill", color: .orange, trend: "-15%")
-                    AnalyticsCard(title: "リピート率", value: "45%", icon: "arrow.clockwise", color: .purple, trend: "+8%")
+                    AnalyticsCard(title: "総応募数", value: "\(analytics?.totalApplications ?? 0)", icon: "person.2.fill", color: .blue)
+                    AnalyticsCard(title: "採用率", value: "\(analytics?.hireRate ?? 0)%", icon: "checkmark.circle.fill", color: .green)
+                    AnalyticsCard(title: "採用数", value: "\(analytics?.totalHires ?? 0)", icon: "person.badge.plus", color: .orange)
+                    AnalyticsCard(title: "リピート率", value: "\(analytics?.repeatWorkerRate ?? 0)%", icon: "arrow.clockwise", color: .purple)
                 }
                 .padding(.horizontal)
 
@@ -4763,16 +4764,16 @@ struct EmployerDetailedAnalyticsView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 12))
                 .padding(.horizontal)
 
-                // Worker Performance
+                // Worker Performance (実データ)
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("ワーカーパフォーマンス")
+                    Text("採用サマリー")
                         .font(.headline)
 
                     VStack(spacing: 10) {
-                        PerformanceRow(label: "出勤率", value: "96%", color: .green)
-                        PerformanceRow(label: "定時チェックイン率", value: "89%", color: .blue)
-                        PerformanceRow(label: "高評価率（4★以上）", value: "78%", color: .yellow)
-                        PerformanceRow(label: "リピート応募率", value: "45%", color: .purple)
+                        PerformanceRow(label: "稼働ワーカー数", value: "\(analytics?.uniqueWorkers ?? 0)名", color: .green)
+                        PerformanceRow(label: "完了ジョブ数", value: "\(analytics?.completedJobs ?? 0)件", color: .blue)
+                        PerformanceRow(label: "平均採用単価", value: "¥\((analytics?.averageCostPerHire ?? 0).formatted())", color: .orange)
+                        PerformanceRow(label: "リピート応募率", value: "\(analytics?.repeatWorkerRate ?? 0)%", color: .purple)
                     }
                 }
                 .padding()
@@ -4816,6 +4817,7 @@ struct EmployerDetailedAnalyticsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task {
             await viewModel.loadData()
+            analytics = try? await APIClient.shared.getEmployerDetailedAnalytics()
         }
     }
 }
@@ -4825,7 +4827,7 @@ struct AnalyticsCard: View {
     let value: String
     let icon: String
     let color: Color
-    let trend: String
+    var trend: String = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -4833,14 +4835,16 @@ struct AnalyticsCard: View {
                 Image(systemName: icon)
                     .foregroundColor(color)
                 Spacer()
-                Text(trend)
-                    .font(.caption2)
-                    .fontWeight(.bold)
-                    .foregroundColor(trend.hasPrefix("+") ? .green : trend.hasPrefix("-") ? .red : .gray)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background((trend.hasPrefix("+") ? Color.green : trend.hasPrefix("-") ? Color.red : Color.gray).opacity(0.1))
-                    .clipShape(Capsule())
+                if !trend.isEmpty {
+                    Text(trend)
+                        .font(.caption2)
+                        .fontWeight(.bold)
+                        .foregroundColor(trend.hasPrefix("+") ? .green : trend.hasPrefix("-") ? .red : .gray)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background((trend.hasPrefix("+") ? Color.green : trend.hasPrefix("-") ? Color.red : Color.gray).opacity(0.1))
+                        .clipShape(Capsule())
+                }
             }
             Text(value)
                 .font(.title2)
@@ -6785,7 +6789,6 @@ struct EmployerMyReviewsView: View {
 
 struct EmployerInvoiceView: View {
     @StateObject private var viewModel = EmployerInvoiceViewModel()
-    @State private var showPDFAlert = false
 
     var body: some View {
         ScrollView {
@@ -6827,11 +6830,22 @@ struct EmployerInvoiceView: View {
                 }
                 .padding(.horizontal)
 
-                // PDF Export Button
-                Button(action: { showPDFAlert = true }) {
+                // PDF Export Button (直近の請求の領収書PDF)
+                Button(action: {
+                    if let latest = viewModel.invoices.first {
+                        Task { await viewModel.downloadReceipt(refId: latest.refId) }
+                    } else {
+                        viewModel.errorMessage = "請求データがありません"
+                    }
+                }) {
                     HStack {
-                        Image(systemName: "arrow.down.doc.fill")
-                        Text("PDF出力")
+                        if viewModel.isDownloadingPDF {
+                            ProgressView()
+                                .progressViewStyle(CircularProgressViewStyle(tint: .white))
+                        } else {
+                            Image(systemName: "arrow.down.doc.fill")
+                        }
+                        Text("最新の領収書をPDF出力")
                             .fontWeight(.semibold)
                     }
                     .frame(maxWidth: .infinity)
@@ -6840,7 +6854,15 @@ struct EmployerInvoiceView: View {
                     .foregroundColor(.white)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
                 }
+                .disabled(viewModel.isDownloadingPDF)
                 .padding(.horizontal)
+
+                if let errorMessage = viewModel.errorMessage {
+                    Text(errorMessage)
+                        .font(.caption)
+                        .foregroundColor(.orange)
+                        .padding(.horizontal)
+                }
 
                 // Invoice List
                 VStack(alignment: .leading, spacing: 12) {
@@ -6864,8 +6886,14 @@ struct EmployerInvoiceView: View {
                         .padding()
                     } else {
                         ForEach(viewModel.invoices) { invoice in
-                            InvoiceRow(invoice: invoice)
-                                .padding(.horizontal)
+                            Button(action: {
+                                Task { await viewModel.downloadReceipt(refId: invoice.refId) }
+                            }) {
+                                InvoiceRow(invoice: invoice)
+                                    .padding(.horizontal)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
                 }
@@ -6879,10 +6907,10 @@ struct EmployerInvoiceView: View {
         .background(Color(.systemGroupedBackground))
         .navigationTitle("請求・支払管理")
         .navigationBarTitleDisplayMode(.inline)
-        .alert("PDF出力", isPresented: $showPDFAlert) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text("PDFのダウンロードを開始しました")
+        .sheet(isPresented: $viewModel.showShareSheet) {
+            if let url = viewModel.pdfURL {
+                ShareSheet(items: [url])
+            }
         }
         .task {
             await viewModel.loadData()
@@ -6900,6 +6928,7 @@ struct InvoiceItem: Identifiable {
     let workerCount: Int
     let totalAmount: Int
     let status: String
+    var refId: String = ""
 
     var statusDisplay: String {
         switch status {
@@ -6975,8 +7004,34 @@ class EmployerInvoiceViewModel: ObservableObject {
     @Published var monthlySummary = InvoiceMonthlySummary()
     @Published var isLoading = true
     @Published var errorMessage: String?
+    @Published var pdfURL: URL?
+    @Published var showShareSheet = false
+    @Published var isDownloadingPDF = false
 
     private let api = APIClient.shared
+
+    /// 領収書PDFをダウンロードして共有シートを表示する
+    func downloadReceipt(refId: String) async {
+        guard !refId.isEmpty else {
+            errorMessage = "この請求には領収書データがありません"
+            return
+        }
+        isDownloadingPDF = true
+        errorMessage = nil
+        do {
+            let data = try await api.downloadReceiptPDF(refId: refId)
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("receipt_\(refId).pdf")
+            try data.write(to: url)
+            pdfURL = url
+            showShareSheet = true
+        } catch {
+            errorMessage = "領収書PDFの取得に失敗しました"
+            #if DEBUG
+            print("Receipt PDF error: \(error)")
+            #endif
+        }
+        isDownloadingPDF = false
+    }
 
     func loadData() async {
         isLoading = true
@@ -6986,7 +7041,7 @@ class EmployerInvoiceViewModel: ObservableObject {
             let timesheets = try await api.getEmployerTimesheets()
 
             // Group timesheets by jobTitle + date to create invoice items
-            var grouped: [String: (date: String, jobTitle: String, workerCount: Int, totalAmount: Int, hasPending: Bool)] = [:]
+            var grouped: [String: (date: String, jobTitle: String, workerCount: Int, totalAmount: Int, hasPending: Bool, refId: String)] = [:]
 
             for ts in timesheets {
                 let tsDate = ts.date ?? "-"
@@ -7007,7 +7062,8 @@ class EmployerInvoiceViewModel: ObservableObject {
                         jobTitle: tsTitle,
                         workerCount: 1,
                         totalAmount: tsAmount,
-                        hasPending: tsStatus == "pending" || tsStatus == "approved"
+                        hasPending: tsStatus == "pending" || tsStatus == "approved",
+                        refId: ts.id
                     )
                 }
             }
@@ -7019,7 +7075,8 @@ class EmployerInvoiceViewModel: ObservableObject {
                     jobTitle: value.jobTitle,
                     workerCount: value.workerCount,
                     totalAmount: value.totalAmount,
-                    status: value.hasPending ? "pending" : "paid"
+                    status: value.hasPending ? "pending" : "paid",
+                    refId: value.refId
                 )
             }
             .sorted { $0.date > $1.date }

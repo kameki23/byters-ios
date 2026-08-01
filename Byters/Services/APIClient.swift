@@ -3344,12 +3344,34 @@ struct JobWorker: Codable, Identifiable {
 // MARK: - CSV Export
 
 extension APIClient {
-    func requestCSVExport(type: String, dateRange: String) async throws -> SimpleResponse {
+    func requestCSVExport(type: String, dateRange: String) async throws -> CSVExportResponse {
         return try await request(
             endpoint: "/employer/export/csv",
             method: "POST",
             body: ["type": type, "date_range": dateRange]
         )
+    }
+
+    /// 事業者向け詳細分析（プレミアム・実データ集計）
+    func getEmployerDetailedAnalytics() async throws -> EmployerDetailedAnalytics {
+        return try await request(endpoint: "/employer/analytics/detailed")
+    }
+
+    /// 領収書/請求書PDFをダウンロード（生バイト）
+    func downloadReceiptPDF(refId: String) async throws -> Data {
+        let baseURL = StripeConfig.apiBaseURL
+        guard let url = URL(string: "\(baseURL)/employer/receipts/\(refId)/pdf") else {
+            throw APIError.invalidURL
+        }
+        var urlRequest = URLRequest(url: url)
+        if let token = KeychainHelper.load(key: "auth_token") {
+            urlRequest.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        let (data, response) = try await URLSession.shared.data(for: urlRequest)
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+            throw APIError.serverError("PDFのダウンロードに失敗しました")
+        }
+        return data
     }
 }
 

@@ -401,6 +401,26 @@ struct WithdrawalInfo: Codable {
     let identityVerified: Bool?
 }
 
+/// POST /employer/export/csv のレスポンス（CSV本体をbase64で受け取る）。
+struct CSVExportResponse: Codable {
+    let ok: Bool?
+    let filename: String?
+    let rows: Int?
+    let contentBase64: String?
+}
+
+/// GET /employer/analytics/detailed のレスポンス（プレミアム詳細分析・実データ集計）。
+struct EmployerDetailedAnalytics: Codable {
+    let totalApplications: Int?
+    let totalHires: Int?
+    let hireRate: Int?
+    let completedJobs: Int?
+    let uniqueWorkers: Int?
+    let repeatWorkerRate: Int?
+    let totalSpent: Int?
+    let averageCostPerHire: Int?
+}
+
 // MARK: - Identity Verification
 
 struct IdentityVerification: Codable {

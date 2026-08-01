@@ -3,6 +3,7 @@ import AVFoundation
 import CoreLocation
 
 struct WorkView: View {
+    @EnvironmentObject var appState: AppState
     @StateObject private var viewModel = WorkViewModel()
     @State private var showQRScanner = false
     @State private var selectedApplication: Application?
@@ -122,7 +123,7 @@ struct WorkView: View {
                                 title: "予定のお仕事はありません",
                                 message: "応募が承認されるとここに表示されます。\n気になる求人を探してみましょう！",
                                 actionLabel: "求人を探す",
-                                action: nil
+                                action: { appState.selectedTab = .search }
                             )
                         } else {
                             ForEach(viewModel.upcomingWork) { app in
