@@ -462,6 +462,43 @@ struct SocialLoginView: View {
                 .accessibilityLabel("LINEでログイン")
                 .accessibilityHint("LINEアカウントでログインします")
 
+                // Google Login Button
+                Button(action: {
+                    startNativeAuth(provider: .google)
+                }) {
+                    HStack(spacing: 12) {
+                        Text("G")
+                            .font(.system(size: 18, weight: .bold))
+                            .foregroundColor(Color(red: 0.26, green: 0.52, blue: 0.96))
+                            .frame(width: 28, height: 28)
+                            .background(Color.white)
+                            .clipShape(Circle())
+                            .overlay(Circle().stroke(Color.gray.opacity(0.25), lineWidth: 1))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Googleで続ける")
+                                .fontWeight(.semibold)
+                            Text("Googleアカウントで登録")
+                                .font(.caption)
+                                .opacity(0.7)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 16)
+                    .padding(.horizontal, 20)
+                    .background(Color(.systemBackground))
+                    .foregroundColor(.primary)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12)
+                            .stroke(Color.gray.opacity(0.4), lineWidth: 1)
+                    )
+                }
+                .accessibilityLabel("Googleでログイン")
+                .accessibilityHint("Googleアカウントでログインします")
+
                 // Apple Sign In Button
                 Button(action: {
                     startNativeAuth(provider: .apple)
