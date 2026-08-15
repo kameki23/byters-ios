@@ -729,9 +729,23 @@ struct CancellationPolicyView: View {
 // MARK: - Referral Program View
 
 struct ReferralProgramView: View {
-    @State private var referralCode = "BYTERS-7788"
+    @State private var referralCode = "BYTERS-------"
     @State private var showCopySuccess = false
     @State private var showShareSheet = false
+
+    /// ユーザーIDから決定的に6文字の紹介コードを生成（プロセス跨ぎで安定）。
+    private func stableReferralCode(_ s: String) -> String {
+        var h: UInt64 = 5381
+        for b in s.utf8 { h = (h &* 33) &+ UInt64(b) }
+        let alphabet = Array("ABCDEFGHJKLMNPQRSTUVWXYZ23456789")
+        var n = h
+        var code = ""
+        for _ in 0..<6 {
+            code.append(alphabet[Int(n % UInt64(alphabet.count))])
+            n /= UInt64(alphabet.count)
+        }
+        return "BYTERS-\(code)"
+    }
 
     var body: some View {
         ScrollView {
@@ -827,6 +841,10 @@ struct ReferralProgramView: View {
         .background(Color(.systemGroupedBackground))
         .navigationTitle("友達紹介")
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            let uid = AuthManager.shared.currentUser?.id ?? AuthManager.shared.currentUser?.email ?? ""
+            if !uid.isEmpty { referralCode = stableReferralCode(uid) }
+        }
         .sheet(isPresented: $showShareSheet) {
             ShareSheet(items: ["Bytersで一緒にお仕事しませんか？紹介コード: \(referralCode)"])
         }
