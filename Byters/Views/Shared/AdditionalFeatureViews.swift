@@ -1872,7 +1872,7 @@ struct BulkMessageView: View {
                                             viewModel.selectedWorkers.insert(worker)
                                         }
                                     }) {
-                                        Text(worker)
+                                        Text(viewModel.workerNames[worker] ?? "ワーカー")
                                             .font(.caption)
                                             .padding(.horizontal, 12)
                                             .padding(.vertical, 6)
@@ -1927,13 +1927,20 @@ struct BulkMessageView: View {
                         .frame(maxWidth: .infinity, alignment: .trailing)
                 }
 
+                if let error = viewModel.errorMessage {
+                    Text(error)
+                        .font(.caption)
+                        .foregroundColor(.red)
+                }
+
                 Spacer()
 
                 // Send button
                 Button(action: {
                     Task {
                         await viewModel.send()
-                        dismiss()
+                        // 失敗時は画面を閉じずにエラーを表示する
+                        if viewModel.sendSuccess { dismiss() }
                     }
                 }) {
                     HStack {
@@ -1966,7 +1973,9 @@ struct BulkMessageView: View {
 
 @MainActor
 class BulkMessageViewModel: ObservableObject {
+    // workers / selectedWorkers はワーカーID（バックエンドの worker_ids にはIDを送る必要がある）
     @Published var workers: [String] = []
+    @Published var workerNames: [String: String] = [:]
     @Published var selectedWorkers: Set<String> = []
     @Published var message = ""
     @Published var isLoadingWorkers = true
@@ -1990,7 +1999,8 @@ class BulkMessageViewModel: ObservableObject {
         isLoadingWorkers = true
         do {
             let jobWorkers = try await APIClient.shared.getJobWorkers(jobId: jobId)
-            workers = jobWorkers.map { $0.name }
+            workers = jobWorkers.map { $0.id }
+            workerNames = Dictionary(jobWorkers.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
             selectedWorkers = Set(workers)
         } catch {
             workers = []

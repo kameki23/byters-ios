@@ -710,9 +710,13 @@ class JobSearchViewModel: ObservableObject {
                 page: nextPage,
                 limit: pageSize
             )
-            jobs.append(contentsOf: fetched)
+            // バックエンドが offset を無視して同じ求人を返す場合があるため、既出IDは除外し
+            // 新規が1件も無ければ追加読み込みを止める（同一IDの重複表示を防ぐ）
+            let existingIds = Set(jobs.map { $0.id })
+            let newJobs = fetched.filter { !existingIds.contains($0.id) }
+            jobs.append(contentsOf: newJobs)
             currentPage = nextPage
-            hasMorePages = fetched.count >= pageSize
+            hasMorePages = fetched.count >= pageSize && !newJobs.isEmpty
         } catch {
             // Silently fail for pagination
         }

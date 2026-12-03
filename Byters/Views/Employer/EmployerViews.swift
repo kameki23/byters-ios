@@ -869,7 +869,8 @@ class JobQRCodeViewModel: ObservableObject {
     func regenerateQR(jobId: String) async {
         isLoading = true
         do {
-            let response = try await api.regenerateJobQRCode(jobId: jobId)
+            // 再生成: GET ?regenerate=true で新しいトークンを発行し qr_tokens に保存する
+            let response = try await api.getJobQRCode(jobId: jobId, regenerate: true)
             checkInToken = response.token
             qrImage = generateQRCode(from: "\(jobId)|\(response.token)")
         } catch {
@@ -1250,7 +1251,8 @@ struct JobCreateView: View {
                                 }
 
                                 // Validate file format (JPEG, PNG)
-                                guard let image = UIImage(data: data) else {
+                                // 原寸(12MP等)のままbase64で送るとJSONが数十MBになりタイムアウトするため長辺1600pxに縮小する
+                                guard let image = ImageCache.downsample(data: data, maxPixelSize: 1600) else {
                                     imageValidationMessage = "サポートされていない画像形式です。JPEG、PNGのみ対応しています。"
                                     showImageValidationAlert = true
                                     continue
@@ -2024,10 +2026,10 @@ struct JobCreateView: View {
             // 動画を圧縮 (720p, medium quality)
             let compressedData = try await compressVideo(url: url)
 
-            // 50MB制限
-            let maxSize = 50 * 1024 * 1024
+            // 10MB制限（サーバーはDB1件16MBまで。base64化で約1.33倍になるため10MBを上限にする）
+            let maxSize = 10 * 1024 * 1024
             if compressedData.count > maxSize {
-                videoValidationMessage = "動画ファイルが大きすぎます（最大50MB）。より短い動画をお試しください。"
+                videoValidationMessage = "動画ファイルが大きすぎます（最大10MB）。30秒程度の短い動画をお試しください。"
                 showVideoValidationAlert = true
                 selectedVideoItem = nil
                 selectedVideoURL = nil
@@ -2672,12 +2674,14 @@ struct JobEditView: View {
             do {
                 var updates: [String: Any] = ["title": title]
                 if !description.isEmpty { updates["description"] = description }
-                if let wage = Int(hourlyWage) { updates["hourly_wage"] = wage }
+                // バックエンドの更新許可リストは hourly_rate / work_time_start / work_time_end。
+                // 旧キー(hourly_wage/start_time/end_time)は無視されるため両方送る。
+                if let wage = Int(hourlyWage) { updates["hourly_wage"] = wage; updates["hourly_rate"] = wage }
                 if !prefecture.isEmpty { updates["prefecture"] = prefecture }
                 if !city.isEmpty { updates["city"] = city }
                 if !address.isEmpty { updates["address"] = address }
-                if !startTime.isEmpty { updates["start_time"] = startTime }
-                if !endTime.isEmpty { updates["end_time"] = endTime }
+                if !startTime.isEmpty { updates["start_time"] = startTime; updates["work_time_start"] = startTime }
+                if !endTime.isEmpty { updates["end_time"] = endTime; updates["work_time_end"] = endTime }
                 if let people = Int(requiredPeople) { updates["required_people"] = people }
                 if !requirements.isEmpty { updates["requirements"] = requirements }
                 if !benefits.isEmpty { updates["benefits"] = benefits }
@@ -3264,9 +3268,23 @@ struct EmployerSettingsView: View {
                     }
                 }
 
+                // 有料プランの価格表示はアプリ内で購入できないデジタル商品の表示となり
+                // 審査(3.1.1)で指摘されやすいため、アプリからは導線を外す（プランは本部/Webで管理）
                 Section("その他") {
-                    Button(action: { navigationPath.append(EmployerSettingsDestination.plan) }) {
-                        Label("プラン確認", systemImage: "crown.fill")
+                    if let url = URL(string: "https://byters.jp/terms") {
+                        Link(destination: url) {
+                            Label("利用規約", systemImage: "doc.text")
+                        }
+                    }
+                    if let url = URL(string: "https://byters.jp/privacy") {
+                        Link(destination: url) {
+                            Label("プライバシーポリシー", systemImage: "hand.raised.fill")
+                        }
+                    }
+                    if let url = URL(string: "mailto:support@byters.jp") {
+                        Link(destination: url) {
+                            Label("お問い合わせ", systemImage: "envelope.fill")
+                        }
                     }
                 }
 
@@ -5808,7 +5826,8 @@ class TimesheetBulkApprovalViewModel: ObservableObject {
                 timesheets.remove(at: index)
             }
         } catch {
-            errorMessage = "承認に失敗しました"
+            // カード未登録(400)などサーバーの理由をそのまま表示する
+            errorMessage = "承認に失敗しました：\(error.localizedDescription)"
         }
     }
 
@@ -5819,17 +5838,29 @@ class TimesheetBulkApprovalViewModel: ObservableObject {
                 timesheets.remove(at: index)
             }
         } catch {
-            errorMessage = "却下に失敗しました"
+            errorMessage = "却下に失敗しました：\(error.localizedDescription)"
         }
     }
 
     func bulkApprove(ids: [String]) async {
-        do {
-            _ = try await api.bulkApproveTimesheets(timesheetIds: ids)
-            timesheets.removeAll { ids.contains($0.id) }
-            successMessage = "\(ids.count)件のタイムシートを承認しました"
-        } catch {
-            errorMessage = "一括承認に失敗しました"
+        // /employer/timesheets/bulk-approve はステータスを approved にするだけで精算(支払い)を行わず、
+        // その後 approve-and-pay も「承認済み」扱いで支払われなくなるため、1件ずつ承認＋精算する。
+        var approvedIds: [String] = []
+        var lastError: String?
+        for id in ids {
+            do {
+                _ = try await api.updateTimesheet(timesheetId: id, approved: true)
+                approvedIds.append(id)
+            } catch {
+                lastError = error.localizedDescription
+            }
+        }
+        timesheets.removeAll { approvedIds.contains($0.id) }
+        if !approvedIds.isEmpty {
+            successMessage = "\(approvedIds.count)件のタイムシートを承認しました"
+        }
+        if let lastError {
+            errorMessage = "\(ids.count - approvedIds.count)件の承認に失敗しました：\(lastError)"
         }
     }
 }
@@ -6362,7 +6393,7 @@ struct EmployerCheckoutPaymentView: View {
             async let quoteResult = APIClient.shared.getPaymentQuote(
                 jobId: timesheet.jobId,
                 workerId: timesheet.workerId,
-                hours: Double(timesheet.amount) / 1000.0
+                hours: timesheet.calculatedWorkedHours
             )
             async let methodsResult = APIClient.shared.getPaymentMethods()
 
@@ -6386,13 +6417,20 @@ struct EmployerCheckoutPaymentView: View {
         errorMessage = nil
         Task {
             do {
-                let result = try await APIClient.shared.chargePayment(
-                    jobId: timesheet.jobId,
-                    workerId: timesheet.workerId,
-                    amount: quote.total,
+                // 実績精算APIで勤怠単位に精算する（本人の勤怠か検証・支払済み記録・二重払い防止）。
+                // total_amount はワーカー報酬（手数料は含めない。サーバーが手数料を上乗せする）。
+                let wage = Int(timesheet.calculatedWorkedHours * Double(timesheet.hourlyWage))
+                let result = try await APIClient.shared.submitManualPayment(
+                    timesheetId: timesheet.id,
+                    basePay: wage,
+                    transportationFee: 0,
+                    overtimeMinutes: 0,
+                    overtimePay: 0,
+                    totalAmount: wage,
                     paymentMethodId: methodId,
-                    idempotencyKey: "charge-\(timesheet.id)-\(quote.total)"
+                    idempotencyKey: "checkout-\(timesheet.id)-\(methodId)"
                 )
+                _ = quote
                 if result.ok {
                     paymentSuccess = true
                 } else if result.requiresAction == true, let secret = result.clientSecret {
@@ -6641,7 +6679,7 @@ struct ManualPaymentView: View {
                     overtimePay: overtimePay,
                     totalAmount: totalAmount,
                     paymentMethodId: methodId,
-                    idempotencyKey: "manual-\(timesheet.id)-\(totalAmount)"
+                    idempotencyKey: "manual-\(timesheet.id)-\(totalAmount)-\(methodId)"
                 )
                 if result.ok {
                     paymentSuccess = true

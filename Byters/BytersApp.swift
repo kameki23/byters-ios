@@ -194,10 +194,7 @@ struct BytersApp: App {
         // 4. アナリティクスセッション開始
         AnalyticsService.shared.startNewSession()
 
-        // 5. ATT（遅延あり - Apple審査ガイドライン準拠）
-        Task(priority: .utility) {
-            await TrackingTransparencyManager.shared.requestPermission()
-        }
+        // ATTは要求しない（広告等の第三者トラッキングを行わないため）
     }
 
     private func handleDeepLink(_ url: URL) {

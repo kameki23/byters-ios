@@ -1496,9 +1496,9 @@ class AdminIdentityVerificationsViewModel: ObservableObject {
         do {
             _ = try await api.approveIdentityVerification(verificationId: id)
             // ユーザーに承認通知を送信
-            if let verification = verifications.first(where: { $0.id == id }) {
+            if let verification = verifications.first(where: { $0.id == id }), let uid = verification.userId {
                 await sendUserNotification(
-                    userId: verification.userId,
+                    userId: uid,
                     title: "本人確認が承認されました",
                     message: "本人確認が完了しました。お仕事への応募が可能です。"
                 )
@@ -1514,9 +1514,9 @@ class AdminIdentityVerificationsViewModel: ObservableObject {
         do {
             _ = try await api.rejectIdentityVerification(verificationId: id, reason: finalReason)
             // ユーザーに却下通知を送信
-            if let verification = verifications.first(where: { $0.id == id }) {
+            if let verification = verifications.first(where: { $0.id == id }), let uid = verification.userId {
                 await sendUserNotification(
-                    userId: verification.userId,
+                    userId: uid,
                     title: "本人確認書類の再提出をお願いします",
                     message: "却下理由: \(finalReason)。内容を確認の上、再提出してください。"
                 )
@@ -2015,8 +2015,9 @@ struct AdminFeeSettingsView: View {
         }
 
         do {
+            // PUT /admin/system-settings は camelCase のキーのみ受け付ける（snake_case は無視され保存されない）
             _ = try await api.updateAdminSystemSettings(settings: [
-                "platform_fee_percent": feeValue
+                "platformFeePercent": feeValue
             ])
             successMessage = "保存しました"
             originalFee = platformFee
@@ -2150,9 +2151,9 @@ struct AdminWithdrawalSettingsView: View {
 
         do {
             _ = try await api.updateAdminSystemSettings(settings: [
-                "min_withdrawal_amount": minValue,
-                "max_withdrawal_amount": maxValue,
-                "withdrawal_fee": feeValue
+                "minWithdrawalAmount": minValue,
+                "maxWithdrawalAmount": maxValue,
+                "withdrawalFee": feeValue
             ])
             successMessage = "保存しました"
         } catch {
@@ -3671,6 +3672,7 @@ struct AdminDataExportView: View {
     @State private var endDate = Date()
     @State private var message: String?
     @State private var isError = false
+    @State private var exportFile: ExportFile?
 
     private let api = APIClient.shared
 
@@ -3734,6 +3736,9 @@ struct AdminDataExportView: View {
         }
         .navigationTitle("データエクスポート")
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(item: $exportFile) { file in
+            ShareSheet(items: [file.url])
+        }
     }
 
     private func exportUsers() async {
@@ -3744,7 +3749,7 @@ struct AdminDataExportView: View {
             let result = try await api.exportUsersData()
             message = "\(result.recordCount)件のユーザーデータをエクスポートしました"
             isError = false
-            openDownloadUrl(result.downloadUrl)
+            presentExport(result, prefix: "users")
         } catch {
             message = "エクスポートに失敗しました"
             isError = true
@@ -3760,7 +3765,7 @@ struct AdminDataExportView: View {
             let result = try await api.exportJobsData()
             message = "\(result.recordCount)件の求人データをエクスポートしました"
             isError = false
-            openDownloadUrl(result.downloadUrl)
+            presentExport(result, prefix: "jobs")
         } catch {
             message = "エクスポートに失敗しました"
             isError = true
@@ -3782,12 +3787,26 @@ struct AdminDataExportView: View {
             )
             message = "\(result.recordCount)件の取引データをエクスポートしました"
             isError = false
-            openDownloadUrl(result.downloadUrl)
+            presentExport(result, prefix: "transactions")
         } catch {
             message = "エクスポートに失敗しました"
             isError = true
         }
         isExportingTransactions = false
+    }
+
+    private func presentExport(_ result: DataExportResponse, prefix: String) {
+        let stamp = Int(Date().timeIntervalSince1970)
+        if let url = result.writeCSVFile(named: "\(prefix)_\(stamp).csv") {
+            exportFile = ExportFile(url: url)
+        } else {
+            openDownloadUrl(result.downloadUrl)
+        }
+    }
+
+    struct ExportFile: Identifiable {
+        let id = UUID()
+        let url: URL
     }
 
     private func openDownloadUrl(_ urlString: String?) {

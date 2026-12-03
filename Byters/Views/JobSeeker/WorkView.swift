@@ -638,8 +638,10 @@ class WorkViewModel: ObservableObject {
 
             let location = await getCurrentLocation()
 
+            // バックエンドは "jobId|token" を受け取った場合のみトークン照合と求人の特定を行うため、
+            // QRの内容をそのまま送る（トークン部分だけだと任意文字列でチェックアウトできてしまう）
             let response = try await api.checkOutWithQR(
-                token: token,
+                token: result.payload,
                 latitude: location?.coordinate.latitude,
                 longitude: location?.coordinate.longitude,
                 deviceTime: SharedFormatters.iso8601.string(from: Date()),

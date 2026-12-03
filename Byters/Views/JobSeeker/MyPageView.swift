@@ -63,13 +63,16 @@ struct MyPageView: View {
     @State private var showDeleteAccountFinalConfirm = false
     @State private var isDeletingAccount = false
 
+    @State private var deleteAccountError: String?
+
     private func deleteMyAccount() async {
         isDeletingAccount = true
         do {
             _ = try await APIClient.shared.deleteMyAccount()
             authManager.logout()
         } catch {
-            viewModel.errorMessage = error.localizedDescription
+            // 削除ボタンの位置からも見えるようアラートで表示する
+            deleteAccountError = error.localizedDescription
             isDeletingAccount = false
         }
     }
@@ -328,6 +331,14 @@ struct MyPageView: View {
                             }
                         } message: {
                             Text("この操作は取り消せません。アカウントに関連するすべてのデータ（応募履歴、ウォレット、チャット等）が削除されます。")
+                        }
+                        .alert("アカウントを削除できませんでした", isPresented: Binding(
+                            get: { deleteAccountError != nil },
+                            set: { if !$0 { deleteAccountError = nil } }
+                        )) {
+                            Button("OK", role: .cancel) {}
+                        } message: {
+                            Text(deleteAccountError ?? "")
                         }
                     }
                 }
