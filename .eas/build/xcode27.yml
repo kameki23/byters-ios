@@ -1,0 +1,24 @@
+build:
+  name: Byters Xcode 27 archive
+  steps:
+    - eas/checkout
+    - run:
+        name: Xcode 27 でアーカイブ（署名は手元のMacで行う）
+        command: |
+          set -o pipefail
+          xcodebuild -version
+          xcodebuild archive \
+            -project Byters.xcodeproj -scheme Byters \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -archivePath "$PWD/out/Byters.xcarchive" \
+            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- \
+            PROVISIONING_PROFILE_SPECIFIER= DEVELOPMENT_TEAM=6G59W7Q7K3 \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES 2>&1 | tail -60
+          /usr/libexec/PlistBuddy -c "Print" out/Byters.xcarchive/Products/Applications/Byters.app/Info.plist | grep -E "DTXcode|DTSDKName|CFBundleVersion"
+          codesign -d --entitlements - out/Byters.xcarchive/Products/Applications/Byters.app 2>&1 | tail -15
+          cd out && ditto -c -k --keepParent Byters.xcarchive Byters.xcarchive.zip
+    - eas/upload_artifact:
+        name: アーカイブを保存
+        inputs:
+          type: build-artifact
+          path: out/Byters.xcarchive.zip
