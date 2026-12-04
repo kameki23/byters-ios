@@ -1839,7 +1839,7 @@ struct BulkMessageView: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        NavigationStack {
+        Group {
             VStack(spacing: 16) {
                 // Recipients
                 VStack(alignment: .leading, spacing: 8) {
@@ -2033,7 +2033,7 @@ struct CSVExportView: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        NavigationStack {
+        Group {
             Form {
                 Section("エクスポート種類") {
                     ForEach(ExportRequest.ExportType.allCases, id: \.rawValue) { type in

@@ -271,6 +271,7 @@ struct ChatRoomView: View {
                         .background(canSend ? Color.blue : Color.gray)
                         .clipShape(Circle())
                 }
+                .accessibilityLabel("送信")
                 .disabled(!canSend)
             }
             .padding()
@@ -436,6 +437,7 @@ struct ImagePreviewSheet: View {
                             .background(Color.blue)
                             .clipShape(Circle())
                     }
+                    .accessibilityLabel("送信")
                 }
                 .padding()
                 .background(Color.gray.opacity(0.1))

@@ -1152,6 +1152,14 @@ struct JobCreateView: View {
                         .font(.caption2)
                         .foregroundColor(description.count > 1800 ? .orange : .gray)
                         .frame(maxWidth: .infinity, alignment: .trailing)
+
+                    // 職種カテゴリ（求職者のカテゴリ検索に表示されるために必要）
+                    Picker("カテゴリ", selection: $selectedIndustry) {
+                        Text("選択してください").tag(nil as JobIndustry?)
+                        ForEach(JobIndustry.allCases) { ind in
+                            Text(ind.rawValue).tag(ind as JobIndustry?)
+                        }
+                    }
                 }
 
                 // Image Upload Section
@@ -1802,6 +1810,15 @@ struct JobCreateView: View {
                 Task {
                     if let response = try? await APIClient.shared.getPlatformFeePercent() {
                         platformFeePercent = response.platformFeePercent
+                    }
+                }
+                // 勤務地が空なら、登録済みの店舗情報（都道府県・市区町村・住所）を自動で入れる
+                Task {
+                    guard prefecture.isEmpty && city.isEmpty && address.isEmpty else { return }
+                    if let p = try? await APIClient.shared.getEmployerProfile() {
+                        if prefecture.isEmpty, let v = p.prefecture, !v.isEmpty { prefecture = v }
+                        if city.isEmpty, let v = p.city, !v.isEmpty { city = v }
+                        if address.isEmpty, let v = p.address, !v.isEmpty { address = v }
                     }
                 }
                 // 5秒ごとに自動下書き保存

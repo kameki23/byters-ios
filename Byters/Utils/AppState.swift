@@ -13,6 +13,8 @@ class AppState: ObservableObject {
     static let shared = AppState()
 
     @Published var selectedTab: Tab = .home  // Default to Home for logged in users
+    /// ホームのカテゴリから検索タブへ移るときに渡す絞り込み
+    @Published var pendingSearchCategory: String?
     @Published var isShowingJobDetail: Bool = false
     @Published var selectedJobId: String?
     @Published var justLoggedIn: Bool = false  // Flag to trigger navigation after login

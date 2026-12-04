@@ -867,7 +867,11 @@ struct CategoryShortcutsView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 16) {
                     ForEach(Array(displayCategories.enumerated()), id: \.offset) { _, cat in
-                        NavigationLink(destination: JobSearchView()) {
+                        // 検索タブへ切り替えてカテゴリで絞り込む（検索画面を重ねて開くと画面遷移が壊れるため）
+                        Button(action: {
+                            AppState.shared.pendingSearchCategory = cat.name
+                            AppState.shared.selectedTab = .search
+                        }) {
                             VStack(spacing: 8) {
                                 Circle()
                                     .fill(cat.color.opacity(0.15))

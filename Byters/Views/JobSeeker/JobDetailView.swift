@@ -2,6 +2,15 @@ import SwiftUI
 import MapKit
 
 struct JobDetailView: View {
+    /// "2026-12-06" → "12/6(日)"
+    static func friendlyDate(_ s: String?) -> String {
+        guard let s = s else { return "未定" }
+        let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"; f.locale = Locale(identifier: "ja_JP")
+        guard let d = f.date(from: String(s.prefix(10))) else { return s }
+        let o = DateFormatter(); o.locale = Locale(identifier: "ja_JP"); o.dateFormat = "M/d(E)"
+        return o.string(from: d)
+    }
+
     let jobId: String
 
     @EnvironmentObject var authManager: AuthManager
@@ -173,7 +182,7 @@ struct JobDetailView: View {
                     // Key Info Cards
                     HStack(spacing: 12) {
                         InfoCard(title: "給与", value: job.wageDisplay, icon: "yensign.circle.fill", color: .green)
-                        InfoCard(title: "勤務日", value: job.workDate ?? "未定", icon: "calendar", color: .blue)
+                        InfoCard(title: "勤務日", value: Self.friendlyDate(job.workDate), icon: "calendar", color: .blue)
                     }
                     .padding(.horizontal)
 

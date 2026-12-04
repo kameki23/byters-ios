@@ -417,7 +417,17 @@ struct JobSearchView: View {
             }
         }
         .task {
+            if let c = AppState.shared.pendingSearchCategory {
+                viewModel.selectedCategory = c
+                AppState.shared.pendingSearchCategory = nil
+            }
             await viewModel.loadJobs()
+        }
+        .onReceive(AppState.shared.$pendingSearchCategory) { c in
+            guard let c = c else { return }
+            viewModel.selectedCategory = c
+            AppState.shared.pendingSearchCategory = nil
+            Task { await viewModel.loadJobs() }
         }
         .onChange(of: searchText) { _, newValue in
             viewModel.keyword = newValue
