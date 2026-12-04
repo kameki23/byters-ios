@@ -74,8 +74,8 @@ struct JobDetailView: View {
                                 }
 
                                 Text(job.title)
-                                    .font(.title2)
-                                    .fontWeight(.bold)
+                                    .font(.system(size: 24, weight: .heavy))
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
 
                             Spacer()
@@ -186,15 +186,15 @@ struct JobDetailView: View {
                     // Location
                     VStack(alignment: .leading, spacing: 12) {
                         Text("勤務地")
-                            .font(.headline)
+                            .font(.system(size: 19, weight: .heavy))
 
                         HStack(alignment: .top) {
                             Image(systemName: "mappin.circle.fill")
                                 .foregroundColor(.red)
 
                             Text(job.locationDisplay)
-                                .font(.subheadline)
-                                .foregroundColor(.gray)
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundColor(.primary)
                         }
 
                         // Embedded Map
@@ -212,11 +212,12 @@ struct JobDetailView: View {
                     // Description
                     VStack(alignment: .leading, spacing: 12) {
                         Text("仕事内容")
-                            .font(.headline)
+                            .font(.system(size: 19, weight: .heavy))
 
                         Text(job.description ?? "詳細情報なし")
-                            .font(.body)
-                            .foregroundColor(.secondary)
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundColor(.primary)
+                            .lineSpacing(5)
                     }
                     .padding(.horizontal)
 
@@ -227,7 +228,7 @@ struct JobDetailView: View {
 
                         VStack(alignment: .leading, spacing: 12) {
                             Text("持ち物・服装")
-                                .font(.headline)
+                                .font(.system(size: 19, weight: .heavy))
 
                             if let dressCode = job.dressCode, !dressCode.isEmpty {
                                 HStack(alignment: .top, spacing: 8) {
@@ -274,7 +275,7 @@ struct JobDetailView: View {
 
                         VStack(alignment: .leading, spacing: 12) {
                             Text("応募条件")
-                                .font(.headline)
+                                .font(.system(size: 19, weight: .heavy))
 
                             Text(requirements)
                                 .font(.body)
@@ -290,7 +291,7 @@ struct JobDetailView: View {
 
                         VStack(alignment: .leading, spacing: 12) {
                             Text("待遇・福利厚生")
-                                .font(.headline)
+                                .font(.system(size: 19, weight: .heavy))
 
                             Text(benefits)
                                 .font(.body)
@@ -309,7 +310,7 @@ struct JobDetailView: View {
                                 Image(systemName: "pencil.and.list.clipboard")
                                     .foregroundColor(.orange)
                                 Text("実績精算")
-                                    .font(.headline)
+                                    .font(.system(size: 19, weight: .heavy))
                             }
                             Text("この求人は実績精算方式です。チェックアウト後、事業者が実績を確認してから交通費・残業代を含めた精算が行われます。")
                                 .font(.subheadline)
@@ -327,7 +328,7 @@ struct JobDetailView: View {
                             Image(systemName: "exclamationmark.shield.fill")
                                 .foregroundColor(.orange)
                             Text("キャンセルポリシー")
-                                .font(.headline)
+                                .font(.system(size: 19, weight: .heavy))
                         }
 
                         VStack(alignment: .leading, spacing: 4) {
@@ -352,7 +353,7 @@ struct JobDetailView: View {
                     VStack(alignment: .leading, spacing: 12) {
                         HStack {
                             Text("レビュー")
-                                .font(.headline)
+                                .font(.system(size: 19, weight: .heavy))
 
                             if !viewModel.reviews.isEmpty {
                                 Text("(\(viewModel.reviews.count)件)")
@@ -755,22 +756,26 @@ struct InfoCard: View {
     let color: Color
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Image(systemName: icon)
-                .foregroundColor(color)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundColor(color)
+                Text(title)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(.secondary)
+            }
 
             Text(value)
-                .font(.headline)
+                .font(.system(size: 19, weight: .heavy))
+                .foregroundColor(.primary)
                 .lineLimit(1)
-
-            Text(title)
-                .font(.caption)
-                .foregroundColor(.gray)
+                .minimumScaleFactor(0.7)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding()
-        .background(Color.gray.opacity(0.05))
-        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .padding(14)
+        .background(Color(.secondarySystemBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 14))
     }
 }
 
@@ -788,11 +793,10 @@ struct ApplyButton: View {
                         .progressViewStyle(CircularProgressViewStyle(tint: .white))
                 } else {
                     Text(buttonText)
-                        .font(.headline)
+                        .font(.system(size: 18, weight: .heavy))
                 }
             }
-            .frame(maxWidth: .infinity)
-            .padding()
+            .frame(maxWidth: .infinity, minHeight: 56)
             .background(buttonColor)
             .foregroundColor(.white)
             .clipShape(RoundedRectangle(cornerRadius: 16))
@@ -909,7 +913,7 @@ struct ApplySheetView: View {
         NavigationStack {
             VStack(spacing: 24) {
                 Text("応募メッセージ（任意）")
-                    .font(.headline)
+                    .font(.system(size: 19, weight: .heavy))
                     .frame(maxWidth: .infinity, alignment: .leading)
 
                 TextEditor(text: $message)

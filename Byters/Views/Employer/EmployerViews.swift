@@ -103,7 +103,7 @@ struct EmployerDashboardView: View {
                         }
 
                         HStack(spacing: 12) {
-                            StatCard(title: "今月の採用", value: "\(viewModel.stats?.thisMonthHires ?? 0)", icon: "checkmark.circle.fill", color: .purple)
+                            StatCard(title: "今月の採用", value: "\(viewModel.stats?.thisMonthHires ?? 0)", icon: "checkmark.circle.fill", color: .green)
                             StatCard(title: "評価", value: String(format: "%.1f", viewModel.stats?.averageRating ?? 0), icon: "star.fill", color: .orange)
                         }
                     }
@@ -906,10 +906,10 @@ struct EmployerJobRow: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text(job.title)
-                    .font(.headline)
+                    .font(.system(size: 17, weight: .bold))
                 Spacer()
                 Text(job.statusDisplay)
-                    .font(.caption)
+                    .font(.system(size: 12, weight: .bold))
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
                     .background(statusColor.opacity(0.1))
@@ -919,22 +919,26 @@ struct EmployerJobRow: View {
 
             HStack {
                 Text(job.wageDisplay)
-                    .font(.subheadline)
-                    .foregroundColor(.gray)
+                    .font(.system(size: 17, weight: .heavy))
+                    .foregroundColor(.accentColor)
 
                 Spacer()
 
                 if let count = job.currentApplicants, count > 0 {
                     Text("応募者: \(count)名")
-                        .font(.caption)
-                        .foregroundColor(.blue)
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color.accentColor)
+                        .clipShape(Capsule())
                 }
             }
 
             if let date = job.workDate {
-                Text("勤務日: \(date)")
-                    .font(.caption)
-                    .foregroundColor(.gray)
+                Label("勤務日: \(date)", systemImage: "calendar")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(.secondary)
             }
         }
         .padding(.vertical, 4)
@@ -1023,6 +1027,7 @@ struct JobCreateView: View {
     @State private var smokingPolicy = "屋内全面禁煙"
     @State private var accessDirections = ""
     @State private var autoMessage = ""
+    @State private var breakMinutes = 0
 
     // Timee parity: additional fields
     @State private var transportationFee = ""
@@ -1456,6 +1461,16 @@ struct JobCreateView: View {
                             .multilineTextAlignment(.trailing)
                             .frame(width: 60)
                         Text("名")
+                    }
+
+                    // 休憩時間（無給。自動精算で勤務時間から差し引く）
+                    Picker("休憩時間", selection: $breakMinutes) {
+                        Text("なし").tag(0)
+                        Text("15分").tag(15)
+                        Text("30分").tag(30)
+                        Text("45分").tag(45)
+                        Text("60分").tag(60)
+                        Text("90分").tag(90)
                     }
                 }
 
@@ -1937,11 +1952,18 @@ struct JobCreateView: View {
                 if !transportationFee.isEmpty, let fee = Int(transportationFee), fee > 0 {
                     fullDescription += "\n\n【交通費】\n¥\(fee.formatted())まで支給"
                 }
-                if isRecurring {
-                    let df = DateFormatter()
-                    df.dateFormat = "yyyy/MM/dd"
-                    fullDescription += "\n\n【定期求人】\n頻度: \(recurringFrequency.rawValue) / 終了日: \(df.string(from: recurringEndDate))"
+                if breakMinutes > 0 {
+                    fullDescription += "\n\n【休憩】\n\(breakMinutes)分（無給）"
                 }
+                let recurrenceFreq: String? = {
+                    guard isRecurring else { return nil }
+                    switch recurringFrequency {
+                    case .daily: return "daily"
+                    case .weekly: return "weekly"
+                    case .biweekly: return "biweekly"
+                    case .monthly: return "monthly"
+                    }
+                }()
 
                 let createdJob = try await APIClient.shared.createJobWithImages(
                     title: title,
@@ -1966,7 +1988,11 @@ struct JobCreateView: View {
                     transportationFee: Int(transportationFee),
                     dressCode: dressCode,
                     accessInfo: [meetingPoint, accessDirections].filter { !$0.isEmpty }.joined(separator: " / "),
-                    itemsToBring: requiredItemsText
+                    itemsToBring: requiredItemsText,
+                    breakMinutes: breakMinutes,
+                    autoMessage: autoMessage.trimmingCharacters(in: .whitespacesAndNewlines),
+                    recurrenceFrequency: recurrenceFreq,
+                    recurrenceEndDate: isRecurring ? dateFormatter.string(from: recurringEndDate) : nil
                 )
                 // 作成後に自動公開（求職者にすぐ表示される）
                 _ = try? await APIClient.shared.publishJob(jobId: createdJob.id)

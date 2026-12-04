@@ -1380,140 +1380,161 @@ struct JobListRow: View {
     var onFavoriteToggle: (() -> Void)? = nil
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            // Header with favorite button
-            HStack {
-                Text(job.employerName ?? "企業名")
-                    .font(.caption)
-                    .foregroundColor(.gray)
-
-                // Employer rating
-                if let rate = job.employerGoodRate ?? job.goodRate, rate > 0 {
-                    HStack(spacing: 2) {
-                        Image(systemName: "hand.thumbsup.fill")
-                            .font(.system(size: 10))
-                        Text("\(rate)%")
-                            .font(.system(size: 11, weight: .medium))
-                    }
-                    .foregroundColor(rate >= 80 ? .green : rate >= 50 ? .orange : .red)
-                }
-
-                Spacer()
-
-                if let onFavoriteToggle = onFavoriteToggle {
-                    Button(action: onFavoriteToggle) {
-                        Image(systemName: isFavorite ? "heart.fill" : "heart")
-                            .foregroundColor(isFavorite ? .red : .gray)
-                    }
-                }
-
-                if let date = job.workDate {
-                    Text(formatWorkDate(date))
-                        .font(.caption)
-                        .foregroundColor(.blue)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(Color.blue.opacity(0.1))
-                        .clipShape(Capsule())
+        VStack(alignment: .leading, spacing: 0) {
+            // 写真（タイミー同様、一覧で職場の雰囲気が分かるように）
+            if let s = job.imageUrl ?? job.imageUrls?.first, let url = URL(string: s) {
+                ZStack(alignment: .topLeading) {
+                    CachedAsyncImage(url: url) { photoPlaceholder }
+                        .scaledToFill()
+                        .frame(height: 140)
+                        .frame(maxWidth: .infinity)
+                        .clipped()
+                    if let date = job.workDate { dateChip(date).padding(10) }
                 }
             }
 
-            // Badge-limited indicator
-            if let badges = job.requiredBadges, !badges.isEmpty {
-                HStack(spacing: 4) {
-                    Image(systemName: "checkmark.seal.fill")
-                        .font(.system(size: 10))
-                    Text("バッジ限定")
-                        .font(.system(size: 10, weight: .semibold))
-                }
-                .foregroundColor(.purple)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(Color.purple.opacity(0.1))
-                .clipShape(Capsule())
-            }
-
-            // Title
-            Text(job.title)
-                .font(.headline)
-                .lineLimit(2)
-
-            // Details
-            HStack(spacing: 16) {
-                Label(job.locationDisplay, systemImage: "mappin.circle.fill")
-                    .font(.caption)
-                    .foregroundColor(.gray)
-                    .lineLimit(1)
-
-                if !job.timeDisplay.isEmpty {
-                    Label(job.timeDisplay, systemImage: "clock.fill")
-                        .font(.caption)
-                        .foregroundColor(.gray)
-                }
-            }
-
-            // Perk Tags
-            let perks = job.perkTags
-            if !perks.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                // 店舗名・評価・お気に入り
                 HStack(spacing: 6) {
-                    ForEach(perks.prefix(3), id: \.rawValue) { perk in
+                    if (job.imageUrl ?? job.imageUrls?.first) == nil, let date = job.workDate {
+                        dateChip(date)
+                    }
+                    Text(job.employerName ?? "企業名")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+
+                    if let rate = job.employerGoodRate ?? job.goodRate, rate > 0 {
                         HStack(spacing: 2) {
-                            Image(systemName: perk.icon)
-                                .font(.system(size: 9))
-                            Text(perk.rawValue)
-                                .font(.system(size: 10))
+                            Image(systemName: "hand.thumbsup.fill")
+                                .font(.system(size: 11, weight: .bold))
+                            Text("\(rate)%")
+                                .font(.system(size: 13, weight: .bold))
                         }
-                        .foregroundColor(listPerkColor(perk))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 3)
-                        .background(listPerkColor(perk).opacity(0.1))
-                        .clipShape(Capsule())
+                        .foregroundColor(rate >= 80 ? .green : rate >= 50 ? .orange : .red)
+                    }
+
+                    Spacer()
+
+                    if let onFavoriteToggle = onFavoriteToggle {
+                        Button(action: onFavoriteToggle) {
+                            Image(systemName: isFavorite ? "heart.fill" : "heart")
+                                .font(.system(size: 20, weight: .semibold))
+                                .foregroundColor(isFavorite ? .red : Color(.systemGray3))
+                                .frame(width: 36, height: 36)
+                        }
+                        .accessibilityLabel(isFavorite ? "お気に入りから外す" : "お気に入りに追加")
+                    }
+                }
+
+                if let badges = job.requiredBadges, !badges.isEmpty {
+                    HStack(spacing: 4) {
+                        Image(systemName: "checkmark.seal.fill")
+                            .font(.system(size: 11, weight: .bold))
+                        Text("バッジ限定")
+                            .font(.system(size: 12, weight: .bold))
+                    }
+                    .foregroundColor(.teal)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Color.teal.opacity(0.12))
+                    .clipShape(Capsule())
+                }
+
+                // タイトル
+                Text(job.title)
+                    .font(.system(size: 18, weight: .bold))
+                    .foregroundColor(.primary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                // 時間・場所
+                VStack(alignment: .leading, spacing: 6) {
+                    if !job.timeDisplay.isEmpty {
+                        Label(job.timeDisplay, systemImage: "clock.fill")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundColor(.primary)
+                    }
+                    Label(job.locationDisplay, systemImage: "mappin.and.ellipse")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+
+                // 待遇タグ
+                let perks = job.perkTags
+                if !perks.isEmpty {
+                    HStack(spacing: 6) {
+                        ForEach(perks.prefix(3), id: \.rawValue) { perk in
+                            HStack(spacing: 3) {
+                                Image(systemName: perk.icon)
+                                    .font(.system(size: 11, weight: .bold))
+                                Text(perk.rawValue)
+                                    .font(.system(size: 12, weight: .bold))
+                            }
+                            .foregroundColor(listPerkColor(perk))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(listPerkColor(perk).opacity(0.12))
+                            .clipShape(Capsule())
+                        }
+                    }
+                }
+
+                Divider()
+
+                // 時給・残り枠
+                HStack(alignment: .firstTextBaseline) {
+                    Text(job.wageDisplay)
+                        .font(.system(size: 24, weight: .heavy))
+                        .foregroundColor(.accentColor)
+
+                    Spacer()
+
+                    if let required = job.requiredPeople, let current = job.currentApplicants {
+                        let remaining = max(0, required - current)
+                        Text(remaining > 0 ? "残り\(remaining)名" : "募集終了")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundColor(remaining > 0 ? .orange : .gray)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background((remaining > 0 ? Color.orange : Color.gray).opacity(0.12))
+                            .clipShape(Capsule())
                     }
                 }
             }
-
-            // Footer
-            HStack {
-                Text(job.wageDisplay)
-                    .font(.title3)
-                    .fontWeight(.bold)
-                    .foregroundColor(.blue)
-
-                Spacer()
-
-                if let required = job.requiredPeople, let current = job.currentApplicants {
-                    let remaining = max(0, required - current)
-                    if remaining > 0 {
-                        Text("残り\(remaining)名")
-                            .font(.caption)
-                            .foregroundColor(.orange)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(Color.orange.opacity(0.1))
-                            .clipShape(Capsule())
-                    } else {
-                        Text("募集終了")
-                            .font(.caption)
-                            .foregroundColor(.gray)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(Color.gray.opacity(0.1))
-                            .clipShape(Capsule())
-                    }
-                }
-            }
+            .padding(14)
         }
-        .padding()
         .background(Color(.systemBackground))
         .clipShape(RoundedRectangle(cornerRadius: 16))
-        .shadow(color: .black.opacity(0.08), radius: 8, x: 0, y: 4)
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color(.systemGray5), lineWidth: 1))
+        .shadow(color: .black.opacity(0.05), radius: 6, x: 0, y: 3)
+    }
+
+    private func dateChip(_ date: String) -> some View {
+        Text(formatWorkDate(date))
+            .font(.system(size: 14, weight: .heavy))
+            .foregroundColor(.white)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(Color.accentColor)
+            .clipShape(Capsule())
+    }
+
+    private var photoPlaceholder: some View {
+        ZStack {
+            Color.accentColor.opacity(0.08)
+            Image(systemName: "briefcase.fill")
+                .font(.system(size: 30, weight: .semibold))
+                .foregroundColor(.accentColor.opacity(0.35))
+        }
     }
 
     private func listPerkColor(_ perk: JobPerk) -> Color {
         switch perk {
         case .transportation: return .blue
         case .meal: return .orange
-        case .beginner: return .purple
+        case .beginner: return .green
         }
     }
 

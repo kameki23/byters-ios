@@ -1392,7 +1392,11 @@ class APIClient {
         transportationFee: Int? = nil,
         dressCode: String? = nil,
         accessInfo: String? = nil,
-        itemsToBring: String? = nil
+        itemsToBring: String? = nil,
+        breakMinutes: Int? = nil,
+        autoMessage: String? = nil,
+        recurrenceFrequency: String? = nil,
+        recurrenceEndDate: String? = nil
     ) async throws -> Job {
         var body: [String: Any] = [
             "title": title,
@@ -1420,6 +1424,12 @@ class APIClient {
         if let dressCode = dressCode, !dressCode.isEmpty { body["dress_code"] = dressCode }
         if let accessInfo = accessInfo, !accessInfo.isEmpty { body["access_info"] = accessInfo }
         if let itemsToBring = itemsToBring, !itemsToBring.isEmpty { body["items_to_bring"] = itemsToBring }
+        if let breakMinutes = breakMinutes { body["break_minutes"] = breakMinutes }
+        if let autoMessage = autoMessage, !autoMessage.isEmpty { body["auto_message"] = autoMessage }
+        // 定期求人: サーバーが終了日までの各勤務日に求人を作成する
+        if let freq = recurrenceFrequency, let end = recurrenceEndDate {
+            body["recurrence"] = ["frequency": freq, "end_date": end]
+        }
 
         // Add images as base64
         if !images.isEmpty {

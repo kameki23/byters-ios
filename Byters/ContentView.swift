@@ -53,6 +53,12 @@ struct ContentView: View {
             }
         }
         .preferredColorScheme(appState.colorScheme)
+        // アプリ全体の文字: 数字/英字は丸みのある書体(親しみやすさ)
+        // ※ .fontWeight を全体に掛けると各所で指定した太さを上書きしてしまうため使わない
+        .fontDesign(.rounded)
+        // 入力フォーム等のセクション見出しを大きく太く（項目の区切りを分かりやすく）
+        .headerProminence(.increased)
+        .tint(Color.accentColor)
         .animation(.easeOut(duration: 0.15), value: authManager.isAuthenticated)
         .onChange(of: authManager.isAuthenticated) { _, newValue in
             if newValue {

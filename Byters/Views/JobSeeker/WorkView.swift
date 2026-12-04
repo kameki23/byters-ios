@@ -1385,10 +1385,10 @@ struct UpcomingWorkCard: View {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(application.jobTitle ?? "求人")
-                        .font(.headline)
+                        .font(.system(size: 17, weight: .bold))
                     Text(application.employerName ?? "")
-                        .font(.subheadline)
-                        .foregroundColor(.gray)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(.secondary)
                 }
 
                 Spacer()
@@ -1411,36 +1411,23 @@ struct UpcomingWorkCard: View {
             }
 
             // Schedule info
-            HStack(spacing: 16) {
+            HStack(spacing: 14) {
                 if let workDate = application.workDate {
-                    HStack(spacing: 4) {
-                        Image(systemName: "calendar")
-                            .font(.caption)
-                        Text(formatWorkDate(workDate))
-                            .font(.caption)
-                    }
-                    .foregroundColor(.blue)
+                    Label(formatWorkDate(workDate), systemImage: "calendar")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundColor(.accentColor)
                 }
 
                 if let startTime = application.startTime, let endTime = application.endTime {
-                    HStack(spacing: 4) {
-                        Image(systemName: "clock")
-                            .font(.caption)
-                        Text("\(startTime) 〜 \(endTime)")
-                            .font(.caption)
-                    }
-                    .foregroundColor(.secondary)
+                    Label("\(startTime)〜\(endTime)", systemImage: "clock.fill")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundColor(.primary)
                 }
 
                 if let wage = application.hourlyWage {
-                    HStack(spacing: 4) {
-                        Image(systemName: "yensign.circle")
-                            .font(.caption)
-                        Text("¥\(wage.formatted())/時")
-                            .font(.caption)
-                            .fontWeight(.medium)
-                    }
-                    .foregroundColor(.green)
+                    Text("¥\(wage.formatted())/時")
+                        .font(.system(size: 15, weight: .heavy))
+                        .foregroundColor(.green)
                 }
             }
 

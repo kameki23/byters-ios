@@ -1027,40 +1027,38 @@ struct HomeJobCard: View {
                 // Date badge
                 if let date = job.workDate {
                     Text(formatWorkDate(date))
-                        .font(.caption2)
-                        .fontWeight(.semibold)
-                        .foregroundColor(.blue)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.blue.opacity(0.1))
+                        .font(.system(size: 12, weight: .heavy))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color.accentColor)
                         .clipShape(Capsule())
                 }
 
                 Text(job.title)
-                    .font(.subheadline)
-                    .fontWeight(.semibold)
+                    .font(.system(size: 16, weight: .bold))
                     .lineLimit(2)
                     .foregroundColor(.primary)
 
                 // Location
                 HStack(spacing: 3) {
                     Image(systemName: "mappin")
-                        .font(.system(size: 9))
+                        .font(.system(size: 11, weight: .bold))
                     Text(job.locationDisplay)
-                        .font(.caption2)
+                        .font(.system(size: 12, weight: .medium))
                         .lineLimit(1)
                 }
-                .foregroundColor(.gray)
+                .foregroundColor(.secondary)
 
                 // Time
                 if !job.timeDisplay.isEmpty {
                     HStack(spacing: 3) {
-                        Image(systemName: "clock")
-                            .font(.system(size: 9))
+                        Image(systemName: "clock.fill")
+                            .font(.system(size: 11, weight: .bold))
                         Text(job.timeDisplay)
-                            .font(.caption2)
+                            .font(.system(size: 13, weight: .semibold))
                     }
-                    .foregroundColor(.gray)
+                    .foregroundColor(.primary)
                 }
 
                 // Perk tags
@@ -1069,10 +1067,10 @@ struct HomeJobCard: View {
                     HStack(spacing: 4) {
                         ForEach(perks.prefix(2), id: \.rawValue) { perk in
                             Text(perk.rawValue)
-                                .font(.system(size: 9))
+                                .font(.system(size: 11, weight: .bold))
                                 .foregroundColor(perkColor(perk))
-                                .padding(.horizontal, 4)
-                                .padding(.vertical, 1)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
                                 .background(perkColor(perk).opacity(0.1))
                                 .clipShape(Capsule())
                         }
@@ -1082,9 +1080,8 @@ struct HomeJobCard: View {
                 // Wage
                 HStack {
                     Text(job.wageDisplay)
-                        .font(.subheadline)
-                        .fontWeight(.bold)
-                        .foregroundColor(isExpired ? .gray : .blue)
+                        .font(.system(size: 19, weight: .heavy))
+                        .foregroundColor(isExpired ? .gray : .accentColor)
 
                     Spacer()
 
@@ -1092,8 +1089,7 @@ struct HomeJobCard: View {
                         let remaining = max(0, required - current)
                         if remaining > 0 && !isExpired {
                             Text("残\(remaining)名")
-                                .font(.caption2)
-                                .fontWeight(.semibold)
+                                .font(.system(size: 12, weight: .bold))
                                 .foregroundColor(.orange)
                         }
                     }
@@ -1128,7 +1124,7 @@ struct HomeJobCard: View {
         switch perk {
         case .transportation: return .blue
         case .meal: return .orange
-        case .beginner: return .purple
+        case .beginner: return .green
         }
     }
 
@@ -1247,17 +1243,18 @@ struct StatCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Image(systemName: icon)
-                .font(.title3)
-                .foregroundColor(color)
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundColor(color)
+                Text(title)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(.secondary)
+            }
 
             Text(value)
-                .font(.title3)
-                .fontWeight(.bold)
-
-            Text(title)
-                .font(.caption)
-                .foregroundColor(.gray)
+                .font(.system(size: 26, weight: .heavy))
+                .foregroundColor(.primary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding()
