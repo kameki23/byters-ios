@@ -177,3 +177,10 @@
 3. **今週中**: Web管理画面のAPI URLをFly.ioに切り替え＋再デプロイ
 4. **来週**: TestFlightで管理者・求職者・事業者の3アカウントを使い、求人投稿→応募→打刻→出金の完全フローを実機確認
 5. **その後**: App Store審査提出
+
+## Xcode 27 ビルド手順（2026-12-04〜）
+App Store は 2027年4月から iOS 27 SDK（Xcode 27）のビルドだけ受け付ける。この Mac（Intel）は Xcode 27 不可のため:
+1. Info.plist の CFBundleVersion と pbxproj の CURRENT_PROJECT_VERSION を上げてコミット
+2. `EAS_BUILD_SKIP_LOCKFILE_CHECK=1 npx -y eas-cli@27.11.0 build -p ios --profile xcode27 --non-interactive --no-wait`
+   （Expo のクラウド・Xcode 27.2 で署名なしアーカイブを作る。証明書や API キーは Expo に預けない）
+3. `zsh scripts/xcode27_sign_upload.sh <EASのビルドID> upload`（この Mac で署名→アップロード）
