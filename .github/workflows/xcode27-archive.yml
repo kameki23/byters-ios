@@ -1,0 +1,45 @@
+name: Xcode 27 archive
+
+on:
+  workflow_dispatch:
+
+jobs:
+  archive:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Xcode 27 を選ぶ
+        run: |
+          ls -d /Applications/Xcode*.app
+          XC=$(ls -d /Applications/Xcode_27*.app 2>/dev/null | grep -v -i beta | sort -V | tail -1)
+          if [ -z "$XC" ]; then echo "Xcode 27 がありません"; exit 1; fi
+          sudo xcode-select -s "$XC"
+          xcodebuild -version
+          xcodebuild -showsdks | grep iphoneos
+
+      - name: アーカイブ（署名は手元のMacで行う）
+        run: |
+          set -o pipefail
+          xcodebuild archive \
+            -project Byters.xcodeproj -scheme Byters \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/Byters.xcarchive" \
+            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- \
+            PROVISIONING_PROFILE_SPECIFIER= DEVELOPMENT_TEAM=6G59W7Q7K3 \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES \
+            | tail -40
+
+      - name: まとめる
+        run: |
+          cd "$RUNNER_TEMP"
+          /usr/libexec/PlistBuddy -c "Print" Byters.xcarchive/Products/Applications/Byters.app/Info.plist | grep -E "DTXcode|DTSDKName|CFBundleVersion|CFBundleShortVersionString"
+          codesign -d --entitlements - Byters.xcarchive/Products/Applications/Byters.app 2>&1 | tail -20
+          ditto -c -k --keepParent Byters.xcarchive Byters.xcarchive.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Byters-xcarchive
+          path: ${{ runner.temp }}/Byters.xcarchive.zip
+          retention-days: 7
