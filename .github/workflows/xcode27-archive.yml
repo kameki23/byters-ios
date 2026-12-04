@@ -2,6 +2,8 @@ name: Xcode 27 archive
 
 on:
   workflow_dispatch:
+  push:
+    tags: ["build-*"]
 
 jobs:
   archive:
