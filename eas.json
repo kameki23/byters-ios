@@ -1,0 +1,10 @@
+{
+  "cli": { "version": ">= 18.0.0", "appVersionSource": "local" },
+  "build": {
+    "xcode27": {
+      "withoutCredentials": true,
+      "config": "xcode27.yml",
+      "ios": { "image": "macos-tahoe-26.6-xcode-27.2" }
+    }
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "expo": {
+    "name": "Byters",
+    "slug": "byters-ios",
+    "version": "1.0",
+    "ios": {
+      "bundleIdentifier": "jp.byters.app",
+      "buildNumber": "87"
+    },
+    "extra": {
+      "eas": {
+        "projectId": "1d5fe542-28a4-461a-8117-8fa849d4f939"
+      }
+    }
+  }
+}
