@@ -11,6 +11,8 @@ struct JobSearchView: View {
     @FocusState private var isSearchFieldFocused: Bool
     @State private var searchHistory: [String] = UserDefaults.standard.stringArray(forKey: "search_history") ?? []
     @State private var searchMode: SearchMode = .keyword
+    @State private var suggestions: [String] = []
+    @State private var suggestionsTask: Task<Void, Never>?
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     enum SearchMode: String, CaseIterable {
@@ -80,8 +82,56 @@ struct JobSearchView: View {
                     .padding(.horizontal)
                 }
 
+                // Search Suggestions
+                if isSearchFieldFocused && !searchText.isEmpty && !suggestions.isEmpty {
+                    VStack(alignment: .leading, spacing: 0) {
+                        HStack {
+                            Text("候補")
+                                .font(.subheadline)
+                                .fontWeight(.semibold)
+                                .foregroundColor(.secondary)
+                            Spacer()
+                        }
+                        .padding(.horizontal)
+                        .padding(.top, 12)
+                        .padding(.bottom, 8)
+
+                        ForEach(suggestions, id: \.self) { suggestion in
+                            Button(action: {
+                                searchText = suggestion
+                                viewModel.keyword = suggestion
+                                isSearchFieldFocused = false
+                                suggestions = []
+                                saveSearchHistory(suggestion)
+                                Task { await viewModel.search() }
+                            }) {
+                                HStack(spacing: 10) {
+                                    Image(systemName: "magnifyingglass")
+                                        .font(.subheadline)
+                                        .foregroundColor(.gray)
+                                    Text(suggestion)
+                                        .font(.subheadline)
+                                        .foregroundColor(.primary)
+                                    Spacer()
+                                    Image(systemName: "arrow.up.left")
+                                        .font(.caption)
+                                        .foregroundColor(.gray)
+                                }
+                                .padding(.horizontal)
+                                .padding(.vertical, 10)
+                            }
+                            .buttonStyle(.plain)
+
+                            Divider().padding(.leading, 44)
+                        }
+                    }
+                    .background(Color(.systemBackground))
+
+                    Spacer()
+                }
+
                 // Search History
-                if isSearchFieldFocused && searchText.isEmpty && !searchHistory.isEmpty {
+                else if isSearchFieldFocused && searchText.isEmpty && !searchHistory.isEmpty {
                     VStack(alignment: .leading, spacing: 0) {
                         HStack {
                             Text("最近の検索")
@@ -143,7 +193,7 @@ struct JobSearchView: View {
                             isActive: viewModel.selectedDateFilter == .today
                         ) {
                             viewModel.selectedDateFilter = viewModel.selectedDateFilter == .today ? nil : .today
-                            Task { await viewModel.search() }
+                            viewModel.debouncedSearch()
                         }
                         .accessibilityLabel("今日の求人で絞り込み")
                         .accessibilityAddTraits(viewModel.selectedDateFilter == .today ? .isSelected : [])
@@ -155,7 +205,7 @@ struct JobSearchView: View {
                             isActive: viewModel.selectedDateFilter == .tomorrow
                         ) {
                             viewModel.selectedDateFilter = viewModel.selectedDateFilter == .tomorrow ? nil : .tomorrow
-                            Task { await viewModel.search() }
+                            viewModel.debouncedSearch()
                         }
                         .accessibilityLabel("明日の求人で絞り込み")
                         .accessibilityAddTraits(viewModel.selectedDateFilter == .tomorrow ? .isSelected : [])
@@ -167,7 +217,7 @@ struct JobSearchView: View {
                             isActive: viewModel.selectedDateFilter == .thisWeek
                         ) {
                             viewModel.selectedDateFilter = viewModel.selectedDateFilter == .thisWeek ? nil : .thisWeek
-                            Task { await viewModel.search() }
+                            viewModel.debouncedSearch()
                         }
                         .accessibilityLabel("今週の求人で絞り込み")
                         .accessibilityAddTraits(viewModel.selectedDateFilter == .thisWeek ? .isSelected : [])
@@ -367,10 +417,38 @@ struct JobSearchView: View {
             }
         }
         .task {
+            if let c = AppState.shared.pendingSearchCategory {
+                viewModel.selectedCategory = c
+                AppState.shared.pendingSearchCategory = nil
+            }
             await viewModel.loadJobs()
+        }
+        .onReceive(AppState.shared.$pendingSearchCategory) { c in
+            guard let c = c else { return }
+            viewModel.selectedCategory = c
+            AppState.shared.pendingSearchCategory = nil
+            Task { await viewModel.loadJobs() }
         }
         .onChange(of: searchText) { _, newValue in
             viewModel.keyword = newValue
+            // Fetch search suggestions with debounce
+            suggestionsTask?.cancel()
+            if newValue.count >= 2 {
+                suggestionsTask = Task {
+                    try? await Task.sleep(nanoseconds: 300_000_000) // 300ms debounce
+                    guard !Task.isCancelled else { return }
+                    do {
+                        let results = try await APIClient.shared.getSearchSuggestions(query: newValue)
+                        if !Task.isCancelled {
+                            await MainActor.run { suggestions = results }
+                        }
+                    } catch {
+                        await MainActor.run { suggestions = [] }
+                    }
+                }
+            } else {
+                suggestions = []
+            }
         }
     }
 
@@ -390,11 +468,7 @@ struct JobSearchView: View {
                             job: job,
                             isFavorite: viewModel.favoriteJobIds.contains(job.id),
                             onFavoriteToggle: {
-                                let generator = UIImpactFeedbackGenerator(style: .light)
-                                generator.impactOccurred()
-                                Task {
-                                    await viewModel.toggleFavorite(jobId: job.id)
-                                }
+                                viewModel.toggleFavorite(jobId: job.id)
                             }
                         )
                         .onAppear {
@@ -422,14 +496,12 @@ struct JobSearchView: View {
                             job: job,
                             isFavorite: viewModel.favoriteJobIds.contains(job.id),
                             onFavoriteToggle: {
-                                let generator = UIImpactFeedbackGenerator(style: .light)
-                                generator.impactOccurred()
-                                Task {
-                                    await viewModel.toggleFavorite(jobId: job.id)
-                                }
+                                viewModel.toggleFavorite(jobId: job.id)
                             }
                         )
                         .onAppear {
+                            // 詳細をバックグラウンドでプリフェッチ（タップ時の体感速度向上）
+                            PrefetchManager.shared.prefetchJob(jobId: job.id)
                             if job.id == viewModel.jobs.last?.id {
                                 Task { await viewModel.loadMoreJobs() }
                             }
@@ -589,6 +661,17 @@ class JobSearchViewModel: ObservableObject {
     private let pageSize = 20
     private let api = APIClient.shared
     private let locationManager = LocationManager()
+    private var searchDebounceTask: Task<Void, Never>?
+
+    /// 連続したフィルタ変更を300msでデバウンスして検索実行
+    func debouncedSearch() {
+        searchDebounceTask?.cancel()
+        searchDebounceTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard !Task.isCancelled, let self = self else { return }
+            await self.search()
+        }
+    }
 
     var hasActiveFilters: Bool {
         selectedPrefecture != nil || selectedCity != nil ||
@@ -637,9 +720,13 @@ class JobSearchViewModel: ObservableObject {
                 page: nextPage,
                 limit: pageSize
             )
-            jobs.append(contentsOf: fetched)
+            // バックエンドが offset を無視して同じ求人を返す場合があるため、既出IDは除外し
+            // 新規が1件も無ければ追加読み込みを止める（同一IDの重複表示を防ぐ）
+            let existingIds = Set(jobs.map { $0.id })
+            let newJobs = fetched.filter { !existingIds.contains($0.id) }
+            jobs.append(contentsOf: newJobs)
             currentPage = nextPage
-            hasMorePages = fetched.count >= pageSize
+            hasMorePages = fetched.count >= pageSize && !newJobs.isEmpty
         } catch {
             // Silently fail for pagination
         }
@@ -713,10 +800,10 @@ class JobSearchViewModel: ObservableObject {
                     case .today:
                         return Calendar.current.isDate(workDate, inSameDayAs: today)
                     case .tomorrow:
-                        let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: today)!
+                        guard let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: today) else { return false }
                         return Calendar.current.isDate(workDate, inSameDayAs: tomorrow)
                     case .thisWeek:
-                        let weekEnd = Calendar.current.date(byAdding: .day, value: 7, to: today)!
+                        guard let weekEnd = Calendar.current.date(byAdding: .day, value: 7, to: today) else { return false }
                         return workDate >= today && workDate <= weekEnd
                     case .custom(let date):
                         return Calendar.current.isDate(workDate, inSameDayAs: date)
@@ -789,17 +876,34 @@ class JobSearchViewModel: ObservableObject {
         selectedDistanceFilter = nil
     }
 
-    func toggleFavorite(jobId: String) async {
-        do {
-            if favoriteJobIds.contains(jobId) {
-                _ = try await api.removeFavoriteJob(jobId: jobId)
-                favoriteJobIds.remove(jobId)
-            } else {
-                _ = try await api.addFavoriteJob(jobId: jobId)
-                favoriteJobIds.insert(jobId)
+    func toggleFavorite(jobId: String) {
+        let isFavorite = favoriteJobIds.contains(jobId)
+        // 即座にUI反映
+        if isFavorite {
+            favoriteJobIds.remove(jobId)
+        } else {
+            favoriteJobIds.insert(jobId)
+        }
+        HapticManager.impact(.light)
+
+        // バックグラウンドでAPI同期
+        Task(priority: .utility) {
+            do {
+                if isFavorite {
+                    _ = try await api.removeFavoriteJob(jobId: jobId)
+                } else {
+                    _ = try await api.addFavoriteJob(jobId: jobId)
+                }
+            } catch {
+                // ロールバック
+                await MainActor.run {
+                    if isFavorite {
+                        favoriteJobIds.insert(jobId)
+                    } else {
+                        favoriteJobIds.remove(jobId)
+                    }
+                }
             }
-        } catch {
-            errorMessage = error.localizedDescription
         }
     }
 }
@@ -873,7 +977,7 @@ struct FilterSheetView: View {
                     Picker("カテゴリ", selection: $viewModel.selectedCategory) {
                         Text("すべて").tag(nil as String?)
                         ForEach(viewModel.categories) { cat in
-                            Text(cat.name).tag(cat.name as String?)
+                            Text(cat.displayName).tag(cat.name as String?)
                         }
                     }
                 }
@@ -958,11 +1062,11 @@ struct JobMapView: View {
         let annotations = jobAnnotations
 
         // If we have job annotations, fit the region to show all of them
-        if !annotations.isEmpty {
-            var minLat = annotations[0].coordinate.latitude
-            var maxLat = annotations[0].coordinate.latitude
-            var minLng = annotations[0].coordinate.longitude
-            var maxLng = annotations[0].coordinate.longitude
+        if let first = annotations.first {
+            var minLat = first.coordinate.latitude
+            var maxLat = first.coordinate.latitude
+            var minLng = first.coordinate.longitude
+            var maxLng = first.coordinate.longitude
 
             for annotation in annotations {
                 minLat = min(minLat, annotation.coordinate.latitude)
@@ -1045,10 +1149,10 @@ struct JobMapView: View {
                             }
                         }
                     }
-                } else {
+                } else if let singleJob = item.jobs.first {
                     // Single job marker – blue circle
-                    Annotation(item.jobs[0].wageDisplay, coordinate: item.coordinate) {
-                        NavigationLink(destination: JobDetailView(jobId: item.jobs[0].id)) {
+                    Annotation(singleJob.wageDisplay, coordinate: item.coordinate) {
+                        NavigationLink(destination: JobDetailView(jobId: singleJob.id)) {
                             Image(systemName: "briefcase.fill")
                                 .foregroundColor(.white)
                                 .padding(8)
@@ -1286,140 +1390,161 @@ struct JobListRow: View {
     var onFavoriteToggle: (() -> Void)? = nil
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            // Header with favorite button
-            HStack {
-                Text(job.employerName ?? "企業名")
-                    .font(.caption)
-                    .foregroundColor(.gray)
-
-                // Employer rating
-                if let rate = job.employerGoodRate ?? job.goodRate, rate > 0 {
-                    HStack(spacing: 2) {
-                        Image(systemName: "hand.thumbsup.fill")
-                            .font(.system(size: 10))
-                        Text("\(rate)%")
-                            .font(.system(size: 11, weight: .medium))
-                    }
-                    .foregroundColor(rate >= 80 ? .green : rate >= 50 ? .orange : .red)
-                }
-
-                Spacer()
-
-                if let onFavoriteToggle = onFavoriteToggle {
-                    Button(action: onFavoriteToggle) {
-                        Image(systemName: isFavorite ? "heart.fill" : "heart")
-                            .foregroundColor(isFavorite ? .red : .gray)
-                    }
-                }
-
-                if let date = job.workDate {
-                    Text(formatWorkDate(date))
-                        .font(.caption)
-                        .foregroundColor(.blue)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(Color.blue.opacity(0.1))
-                        .clipShape(Capsule())
+        VStack(alignment: .leading, spacing: 0) {
+            // 写真（タイミー同様、一覧で職場の雰囲気が分かるように）
+            if let s = job.imageUrl ?? job.imageUrls?.first, let url = URL(string: s) {
+                ZStack(alignment: .topLeading) {
+                    CachedAsyncImage(url: url) { photoPlaceholder }
+                        .scaledToFill()
+                        .frame(height: 140)
+                        .frame(maxWidth: .infinity)
+                        .clipped()
+                    if let date = job.workDate { dateChip(date).padding(10) }
                 }
             }
 
-            // Badge-limited indicator
-            if let badges = job.requiredBadges, !badges.isEmpty {
-                HStack(spacing: 4) {
-                    Image(systemName: "checkmark.seal.fill")
-                        .font(.system(size: 10))
-                    Text("バッジ限定")
-                        .font(.system(size: 10, weight: .semibold))
-                }
-                .foregroundColor(.purple)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(Color.purple.opacity(0.1))
-                .clipShape(Capsule())
-            }
-
-            // Title
-            Text(job.title)
-                .font(.headline)
-                .lineLimit(2)
-
-            // Details
-            HStack(spacing: 16) {
-                Label(job.locationDisplay, systemImage: "mappin.circle.fill")
-                    .font(.caption)
-                    .foregroundColor(.gray)
-                    .lineLimit(1)
-
-                if !job.timeDisplay.isEmpty {
-                    Label(job.timeDisplay, systemImage: "clock.fill")
-                        .font(.caption)
-                        .foregroundColor(.gray)
-                }
-            }
-
-            // Perk Tags
-            let perks = job.perkTags
-            if !perks.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                // 店舗名・評価・お気に入り
                 HStack(spacing: 6) {
-                    ForEach(perks.prefix(3), id: \.rawValue) { perk in
+                    if (job.imageUrl ?? job.imageUrls?.first) == nil, let date = job.workDate {
+                        dateChip(date)
+                    }
+                    Text(job.employerName ?? "企業名")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+
+                    if let rate = job.employerGoodRate ?? job.goodRate, rate > 0 {
                         HStack(spacing: 2) {
-                            Image(systemName: perk.icon)
-                                .font(.system(size: 9))
-                            Text(perk.rawValue)
-                                .font(.system(size: 10))
+                            Image(systemName: "hand.thumbsup.fill")
+                                .font(.system(size: 11, weight: .bold))
+                            Text("\(rate)%")
+                                .font(.system(size: 13, weight: .bold))
                         }
-                        .foregroundColor(listPerkColor(perk))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 3)
-                        .background(listPerkColor(perk).opacity(0.1))
-                        .clipShape(Capsule())
+                        .foregroundColor(rate >= 80 ? .green : rate >= 50 ? .orange : .red)
+                    }
+
+                    Spacer()
+
+                    if let onFavoriteToggle = onFavoriteToggle {
+                        Button(action: onFavoriteToggle) {
+                            Image(systemName: isFavorite ? "heart.fill" : "heart")
+                                .font(.system(size: 20, weight: .semibold))
+                                .foregroundColor(isFavorite ? .red : Color(.systemGray3))
+                                .frame(width: 36, height: 36)
+                        }
+                        .accessibilityLabel(isFavorite ? "お気に入りから外す" : "お気に入りに追加")
+                    }
+                }
+
+                if let badges = job.requiredBadges, !badges.isEmpty {
+                    HStack(spacing: 4) {
+                        Image(systemName: "checkmark.seal.fill")
+                            .font(.system(size: 11, weight: .bold))
+                        Text("バッジ限定")
+                            .font(.system(size: 12, weight: .bold))
+                    }
+                    .foregroundColor(.teal)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Color.teal.opacity(0.12))
+                    .clipShape(Capsule())
+                }
+
+                // タイトル
+                Text(job.title)
+                    .font(.system(size: 18, weight: .bold))
+                    .foregroundColor(.primary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                // 時間・場所
+                VStack(alignment: .leading, spacing: 6) {
+                    if !job.timeDisplay.isEmpty {
+                        Label(job.timeDisplay, systemImage: "clock.fill")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundColor(.primary)
+                    }
+                    Label(job.locationDisplay, systemImage: "mappin.and.ellipse")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+
+                // 待遇タグ
+                let perks = job.perkTags
+                if !perks.isEmpty {
+                    HStack(spacing: 6) {
+                        ForEach(perks.prefix(3), id: \.rawValue) { perk in
+                            HStack(spacing: 3) {
+                                Image(systemName: perk.icon)
+                                    .font(.system(size: 11, weight: .bold))
+                                Text(perk.rawValue)
+                                    .font(.system(size: 12, weight: .bold))
+                            }
+                            .foregroundColor(listPerkColor(perk))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(listPerkColor(perk).opacity(0.12))
+                            .clipShape(Capsule())
+                        }
+                    }
+                }
+
+                Divider()
+
+                // 時給・残り枠
+                HStack(alignment: .firstTextBaseline) {
+                    Text(job.wageDisplay)
+                        .font(.system(size: 24, weight: .heavy))
+                        .foregroundColor(.accentColor)
+
+                    Spacer()
+
+                    if let required = job.requiredPeople, let current = job.currentApplicants {
+                        let remaining = max(0, required - current)
+                        Text(remaining > 0 ? "残り\(remaining)名" : "募集終了")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundColor(remaining > 0 ? .orange : .gray)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background((remaining > 0 ? Color.orange : Color.gray).opacity(0.12))
+                            .clipShape(Capsule())
                     }
                 }
             }
-
-            // Footer
-            HStack {
-                Text(job.wageDisplay)
-                    .font(.title3)
-                    .fontWeight(.bold)
-                    .foregroundColor(.blue)
-
-                Spacer()
-
-                if let required = job.requiredPeople, let current = job.currentApplicants {
-                    let remaining = max(0, required - current)
-                    if remaining > 0 {
-                        Text("残り\(remaining)名")
-                            .font(.caption)
-                            .foregroundColor(.orange)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(Color.orange.opacity(0.1))
-                            .clipShape(Capsule())
-                    } else {
-                        Text("募集終了")
-                            .font(.caption)
-                            .foregroundColor(.gray)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(Color.gray.opacity(0.1))
-                            .clipShape(Capsule())
-                    }
-                }
-            }
+            .padding(14)
         }
-        .padding()
         .background(Color(.systemBackground))
         .clipShape(RoundedRectangle(cornerRadius: 16))
-        .shadow(color: .black.opacity(0.08), radius: 8, x: 0, y: 4)
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color(.systemGray5), lineWidth: 1))
+        .shadow(color: .black.opacity(0.05), radius: 6, x: 0, y: 3)
+    }
+
+    private func dateChip(_ date: String) -> some View {
+        Text(formatWorkDate(date))
+            .font(.system(size: 14, weight: .heavy))
+            .foregroundColor(.white)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(Color.accentColor)
+            .clipShape(Capsule())
+    }
+
+    private var photoPlaceholder: some View {
+        ZStack {
+            Color.accentColor.opacity(0.08)
+            Image(systemName: "briefcase.fill")
+                .font(.system(size: 30, weight: .semibold))
+                .foregroundColor(.accentColor.opacity(0.35))
+        }
     }
 
     private func listPerkColor(_ perk: JobPerk) -> Color {
         switch perk {
         case .transportation: return .blue
         case .meal: return .orange
-        case .beginner: return .purple
+        case .beginner: return .green
         }
     }
 

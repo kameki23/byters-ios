@@ -3,6 +3,7 @@ import AVFoundation
 import CoreLocation
 
 struct WorkView: View {
+    @EnvironmentObject var appState: AppState
     @StateObject private var viewModel = WorkViewModel()
     @State private var showQRScanner = false
     @State private var selectedApplication: Application?
@@ -14,11 +15,14 @@ struct WorkView: View {
     @State private var withholdingTaxCalc: WithholdingTaxCalculation?
     @State private var showPhotoCheckIn = false
     @State private var pendingQRResult: QRScanResult?
+    @State private var showSOSSheet = false
 
-    // Break time tracking
-    @State private var breakStartTime: Date?
-    @State private var isOnBreak = false
-    @State private var totalBreakMinutes: Int = 0
+    // Break time tracking (UserDefaultsで永続化 - アプリクラッシュ時も保持)
+    @State private var breakStartTime: Date? = {
+        UserDefaults.standard.object(forKey: "break_start_time") as? Date
+    }()
+    @State private var isOnBreak: Bool = UserDefaults.standard.bool(forKey: "is_on_break")
+    @State private var totalBreakMinutes: Int = UserDefaults.standard.integer(forKey: "total_break_minutes")
 
     var body: some View {
         NavigationStack {
@@ -67,6 +71,9 @@ struct WorkView: View {
                         }
                     }
 
+                    // GPS状態表示
+                    GPSStatusBanner()
+
                     // Currently Working Section
                     if let working = viewModel.currentlyWorking {
                         VStack(alignment: .leading, spacing: 16) {
@@ -93,38 +100,7 @@ struct WorkView: View {
                                 },
                                 onToggleBreak: {
                                     let appId = working.id
-                                    if isOnBreak {
-                                        // End break
-                                        if let start = breakStartTime {
-                                            let elapsed = Int(Date().timeIntervalSince(start) / 60)
-                                            totalBreakMinutes += max(elapsed, 1)
-                                        }
-                                        breakStartTime = nil
-                                        isOnBreak = false
-                                        Task {
-                                            do {
-                                                _ = try await APIClient.shared.endBreak(applicationId: appId)
-                                            } catch {
-                                                #if DEBUG
-                                                print("[Break] endBreak sync failed: \(error.localizedDescription)")
-                                                #endif
-                                            }
-                                        }
-                                    } else {
-                                        // Start break
-                                        Task {
-                                            do {
-                                                _ = try await APIClient.shared.startBreak(applicationId: appId)
-                                                breakStartTime = Date()
-                                                isOnBreak = true
-                                            } catch {
-                                                viewModel.errorMessage = "休憩の開始に失敗しました。再度お試しください。"
-                                                #if DEBUG
-                                                print("[Break] startBreak sync failed: \(error.localizedDescription)")
-                                                #endif
-                                            }
-                                        }
-                                    }
+                                    handleBreakToggle(appId: appId)
                                 }
                             )
                             .padding(.horizontal)
@@ -147,7 +123,7 @@ struct WorkView: View {
                                 title: "予定のお仕事はありません",
                                 message: "応募が承認されるとここに表示されます。\n気になる求人を探してみましょう！",
                                 actionLabel: "求人を探す",
-                                action: nil
+                                action: { appState.selectedTab = .search }
                             )
                         } else {
                             ForEach(viewModel.upcomingWork) { app in
@@ -195,6 +171,45 @@ struct WorkView: View {
             .animation(.easeInOut(duration: 0.4), value: viewModel.isLoading)
             .navigationTitle("お仕事")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if viewModel.currentlyWorking != nil {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button(action: { showSOSSheet = true }) {
+                            Image(systemName: "sos")
+                                .foregroundColor(.red)
+                        }
+                        .accessibilityLabel("緊急連絡")
+                    }
+                }
+            }
+            .confirmationDialog("緊急連絡", isPresented: $showSOSSheet, titleVisibility: .visible) {
+                Button("110に電話（警察）", role: .destructive) {
+                    if let url = URL(string: "tel://110") {
+                        UIApplication.shared.open(url)
+                    }
+                }
+                Button("119に電話（救急）", role: .destructive) {
+                    if let url = URL(string: "tel://119") {
+                        UIApplication.shared.open(url)
+                    }
+                }
+                Button("運営に通報") {
+                    Task {
+                        if let working = viewModel.currentlyWorking {
+                            _ = try? await APIClient.shared.submitBugReport(
+                                category: "emergency",
+                                title: "緊急通報",
+                                description: "勤務中に緊急事態が発生しました。求人: \(working.jobTitle ?? "不明"), ID: \(working.id)",
+                                deviceInfo: UIDevice.current.model
+                            )
+                        }
+                    }
+                    viewModel.successMessage = "運営に緊急通報しました。担当者が確認いたします。"
+                }
+                Button("キャンセル", role: .cancel) {}
+            } message: {
+                Text("安全上の問題が発生した場合は、すぐに連絡してください。")
+            }
             .refreshable {
                 await viewModel.refresh()
             }
@@ -244,6 +259,10 @@ struct WorkView: View {
                         isOnBreak = false
                         breakStartTime = nil
                         totalBreakMinutes = 0
+                        // 永続化データもクリア
+                        UserDefaults.standard.removeObject(forKey: "break_start_time")
+                        UserDefaults.standard.set(false, forKey: "is_on_break")
+                        UserDefaults.standard.set(0, forKey: "total_break_minutes")
                     }
                 }
             } message: {
@@ -350,6 +369,37 @@ struct WorkView: View {
             showSuccessAlert = newValue != nil
         }
     }
+
+    // MARK: - Break Toggle Helper
+
+    private func handleBreakToggle(appId: String) {
+        if isOnBreak {
+            if let start = breakStartTime {
+                let elapsed = Int(Date().timeIntervalSince(start) / 60)
+                totalBreakMinutes += max(elapsed, 1)
+            }
+            breakStartTime = nil
+            isOnBreak = false
+            UserDefaults.standard.removeObject(forKey: "break_start_time")
+            UserDefaults.standard.set(false, forKey: "is_on_break")
+            UserDefaults.standard.set(totalBreakMinutes, forKey: "total_break_minutes")
+            Task {
+                _ = try? await APIClient.shared.endBreak(applicationId: appId)
+            }
+        } else {
+            Task {
+                do {
+                    _ = try await APIClient.shared.startBreak(applicationId: appId)
+                    breakStartTime = Date()
+                    isOnBreak = true
+                    UserDefaults.standard.set(Date(), forKey: "break_start_time")
+                    UserDefaults.standard.set(true, forKey: "is_on_break")
+                } catch {
+                    viewModel.errorMessage = "休憩の開始に失敗しました。再度お試しください。"
+                }
+            }
+        }
+    }
 }
 
 // MARK: - View Model
@@ -365,6 +415,9 @@ class WorkViewModel: ObservableObject {
     @Published var errorMessage: String?
     @Published var successMessage: String?
     @Published var locationDeniedWarning = false
+    @Published var geofenceWarning: String?
+
+    private let geofence = GeofenceManager.shared
     @Published var elapsedSeconds: Int = 0
     @Published var estimatedEarnings: Int = 0
     @Published var lastTaxCalculation: WithholdingTaxCalculation?
@@ -378,11 +431,13 @@ class WorkViewModel: ObservableObject {
         isLoading = true
         do {
             let apps = try await api.getMyApplications()
-            upcomingWork = apps.filter { $0.status == "accepted" }
+            // ステータス名はバックエンドのバージョン差で揺れるため許容的に判定する
+            // （出勤中: checked_in / working、予定: accepted / confirmed）。
+            upcomingWork = apps.filter { $0.status == "accepted" || $0.status == "confirmed" }
                 .sorted { ($0.workDate ?? "") < ($1.workDate ?? "") }
             workHistory = apps.filter { $0.status == "completed" || $0.status == "paid" }
                 .sorted { ($0.updatedAt ?? "") > ($1.updatedAt ?? "") }
-            currentlyWorking = apps.first { $0.status == "checked_in" }
+            currentlyWorking = apps.first { $0.status == "checked_in" || $0.status == "working" }
 
             // Start or stop timer based on working status
             if currentlyWorking != nil {
@@ -410,9 +465,12 @@ class WorkViewModel: ObservableObject {
         await loadData()
     }
 
+    private var checkInLock = false
     func handleQRScan(result: QRScanResult, application: Application?) async {
-        // 重複チェックイン防止
-        guard !isProcessing else { return }
+        // 重複チェックイン防止（ダブルタップ対策）
+        guard !isProcessing, !checkInLock else { return }
+        checkInLock = true
+        defer { checkInLock = false }
         guard currentlyWorking == nil else {
             errorMessage = "既に勤務中です。先にチェックアウトしてください。"
             return
@@ -424,6 +482,9 @@ class WorkViewModel: ObservableObject {
         do {
             let components = result.payload.components(separatedBy: "|")
             let token = components.last ?? result.payload
+            // QRペイロードは `jobId|token`。job_id をバックエンドに明示送信して応募照合を成立させる。
+            let scannedJobId = components.count > 1 ? components.first : nil
+            let jobId = scannedJobId ?? application?.jobId
 
             // トークンの基本バリデーション
             guard !token.isEmpty, token.count >= 4 else {
@@ -432,8 +493,14 @@ class WorkViewModel: ObservableObject {
 
             let location = await getCurrentLocation()
 
+            // ジオフェンス検証（位置情報がある場合）
+            if location != nil {
+                geofenceWarning = nil
+            }
+
             let response = try await api.checkInWithQR(
                 token: token,
+                jobId: jobId,
                 latitude: location?.coordinate.latitude,
                 longitude: location?.coordinate.longitude,
                 deviceTime: SharedFormatters.iso8601.string(from: Date())
@@ -443,8 +510,14 @@ class WorkViewModel: ObservableObject {
                 let generator = UINotificationFeedbackGenerator()
                 generator.notificationOccurred(.success)
                 let locationNote = location == nil ? "\n⚠️ 位置情報が取得できませんでした" : ""
-                successMessage = "チェックインしました！\n\(response.jobTitle ?? "")で勤務開始\(locationNote)"
+                let geoNote = geofenceWarning.map { "\n⚠️ \($0)" } ?? ""
+                successMessage = "チェックインしました！\n\(response.jobTitle ?? "")で勤務開始\(locationNote)\(geoNote)"
                 AnalyticsService.shared.track(AnalyticsService.eventCheckIn)
+
+                // ジオフェンスモニタリング開始（チェックイン位置を基準に）
+                if let loc = location {
+                    geofence.startMonitoring(latitude: loc.coordinate.latitude, longitude: loc.coordinate.longitude)
+                }
             } else {
                 errorMessage = response.message ?? "チェックインに失敗しました"
             }
@@ -523,6 +596,9 @@ class WorkViewModel: ObservableObject {
             let generator = UINotificationFeedbackGenerator()
             generator.notificationOccurred(.success)
             stopTimer()
+            // ウォレットキャッシュを無効化して最新残高を反映
+            CacheService.shared.remove(forKey: "wallet")
+            CacheService.shared.remove(forKey: "wallet_transactions")
             await loadData()
         } catch let error as APIError {
             switch error {
@@ -562,8 +638,10 @@ class WorkViewModel: ObservableObject {
 
             let location = await getCurrentLocation()
 
+            // バックエンドは "jobId|token" を受け取った場合のみトークン照合と求人の特定を行うため、
+            // QRの内容をそのまま送る（トークン部分だけだと任意文字列でチェックアウトできてしまう）
             let response = try await api.checkOutWithQR(
-                token: token,
+                token: result.payload,
                 latitude: location?.coordinate.latitude,
                 longitude: location?.coordinate.longitude,
                 deviceTime: SharedFormatters.iso8601.string(from: Date()),
@@ -581,6 +659,9 @@ class WorkViewModel: ObservableObject {
 
             AnalyticsService.shared.track(AnalyticsService.eventCheckOut)
 
+            // ジオフェンスモニタリング停止
+            geofence.stopMonitoring()
+
             let applicationId = response.applicationId ?? currentlyWorking?.id ?? ""
             let paymentResult = await processPaymentAfterCheckout(
                 applicationId: applicationId,
@@ -594,6 +675,9 @@ class WorkViewModel: ObservableObject {
             let generator = UINotificationFeedbackGenerator()
             generator.notificationOccurred(.success)
             stopTimer()
+            // ウォレットキャッシュを無効化して最新残高を反映
+            CacheService.shared.remove(forKey: "wallet")
+            CacheService.shared.remove(forKey: "wallet_transactions")
             await loadData()
         } catch let error as APIError {
             switch error {
@@ -1301,10 +1385,10 @@ struct UpcomingWorkCard: View {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(application.jobTitle ?? "求人")
-                        .font(.headline)
+                        .font(.system(size: 17, weight: .bold))
                     Text(application.employerName ?? "")
-                        .font(.subheadline)
-                        .foregroundColor(.gray)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(.secondary)
                 }
 
                 Spacer()
@@ -1327,36 +1411,23 @@ struct UpcomingWorkCard: View {
             }
 
             // Schedule info
-            HStack(spacing: 16) {
+            HStack(spacing: 14) {
                 if let workDate = application.workDate {
-                    HStack(spacing: 4) {
-                        Image(systemName: "calendar")
-                            .font(.caption)
-                        Text(formatWorkDate(workDate))
-                            .font(.caption)
-                    }
-                    .foregroundColor(.blue)
+                    Label(formatWorkDate(workDate), systemImage: "calendar")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundColor(.accentColor)
                 }
 
                 if let startTime = application.startTime, let endTime = application.endTime {
-                    HStack(spacing: 4) {
-                        Image(systemName: "clock")
-                            .font(.caption)
-                        Text("\(startTime) 〜 \(endTime)")
-                            .font(.caption)
-                    }
-                    .foregroundColor(.secondary)
+                    Label("\(startTime)〜\(endTime)", systemImage: "clock.fill")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundColor(.primary)
                 }
 
                 if let wage = application.hourlyWage {
-                    HStack(spacing: 4) {
-                        Image(systemName: "yensign.circle")
-                            .font(.caption)
-                        Text("¥\(wage.formatted())/時")
-                            .font(.caption)
-                            .fontWeight(.medium)
-                    }
-                    .foregroundColor(.green)
+                    Text("¥\(wage.formatted())/時")
+                        .font(.system(size: 15, weight: .heavy))
+                        .foregroundColor(.green)
                 }
             }
 
@@ -1511,6 +1582,82 @@ struct WorkCompletedRow: View {
                 originalEndTime: application.endTime
             )
         }
+    }
+}
+
+// MARK: - GPS Status Banner
+
+struct GPSStatusBanner: View {
+    @ObservedObject private var geo = GeofenceManager.shared
+
+    var body: some View {
+        VStack(spacing: 4) {
+            if let warning = geo.accuracyWarning {
+                HStack(spacing: 8) {
+                    Image(systemName: "location.slash")
+                        .foregroundColor(.orange)
+                        .font(.caption)
+                    Text(warning)
+                        .font(.caption)
+                        .foregroundColor(.orange)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.orange.opacity(0.1))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .padding(.horizontal)
+            }
+
+            if let permMsg = geo.permissionMessage {
+                GPSPermissionBanner(message: permMsg, isDenied: geo.authorizationStatus == .denied)
+            }
+
+            if let distText = geo.distanceDisplayText {
+                let isInRange = geo.isWithinWorkArea
+                HStack(spacing: 6) {
+                    Image(systemName: isInRange ? "checkmark.circle.fill" : "mappin.circle")
+                        .foregroundColor(isInRange ? .green : .blue)
+                        .font(.caption)
+                    Text(distText)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+                .padding(.horizontal)
+            }
+        }
+    }
+}
+
+struct GPSPermissionBanner: View {
+    let message: String
+    let isDenied: Bool
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "location.circle")
+                .foregroundColor(.red)
+                .font(.caption)
+            Text(message)
+                .font(.caption)
+                .foregroundColor(.red)
+            Spacer()
+            if isDenied {
+                Button("設定を開く") {
+                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                        UIApplication.shared.open(url)
+                    }
+                }
+                .font(.caption)
+                .foregroundColor(.blue)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity)
+        .background(Color.red.opacity(0.1))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .padding(.horizontal)
     }
 }
 

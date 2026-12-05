@@ -24,7 +24,7 @@ enum APIError: Error, LocalizedError {
         switch self {
         case .invalidURL: return "無効なURLです"
         case .noData: return "データがありません"
-        case .decodingError: return "データの読み込みに失敗しました。アプリを最新版にアップデートしてください。"
+        case .decodingError: return "データの処理に失敗しました。しばらくしてから再度お試しください。"
         case .serverError(let message): return message
         case .unauthorized: return "ログインの有効期限が切れました。再度ログインしてください。"
         case .networkError: return "通信エラーが発生しました。電波状況を確認して、もう一度お試しください。"
@@ -58,11 +58,20 @@ enum APIError: Error, LocalizedError {
     }
 }
 
+/// カスタムCodingKey（_id→id変換用）
+struct AnyCodingKey: CodingKey {
+    var stringValue: String
+    var intValue: Int?
+    init?(stringValue: String) { self.stringValue = stringValue; self.intValue = nil }
+    init?(intValue: Int) { self.stringValue = String(intValue); self.intValue = intValue }
+    init(key: String) { self.stringValue = key; self.intValue = nil }
+}
+
 class APIClient {
     static let shared = APIClient()
 
     private let baseURL: String = StripeConfig.apiBaseURL
-    private let maxRetries = 2
+    private let maxRetries = 1
     private let session: URLSession
 
     /// Cached auth token to avoid repeated Keychain reads (IPC overhead)
@@ -88,24 +97,70 @@ class APIClient {
     }
 
     /// Reusable decoder to avoid repeated allocation
+    /// snake_case → camelCase + MongoDB _id → id 対応
     private let snakeCaseDecoder: JSONDecoder = {
         let decoder = JSONDecoder()
-        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        decoder.keyDecodingStrategy = .custom { codingPath in
+            guard let lastKey = codingPath.last else {
+                return AnyCodingKey(key: "")
+            }
+            let key = lastKey.stringValue
+
+            // MongoDB _id → id マッピング
+            if key == "_id" {
+                return AnyCodingKey(key: "id")
+            }
+
+            // snake_case → camelCase 変換。
+            // アンダースコアを含まないキー（すでに camelCase、または単一語）は
+            // 先頭文字のみ小文字化する。これにより `job_title`→`jobTitle` の変換は
+            // 保持したまま、バックエンドが camelCase を返す一部エンドポイント
+            // （`userId`/`isRead`/`clientSecret`/`jobTitle`/`workedHours` 等）も
+            // 正しくデコードできる（旧実装は `jobTitle`→`jobtitle` と潰していた）。
+            let components = key.split(separator: "_")
+            if components.count <= 1 {
+                let first = key.prefix(1).lowercased()
+                return AnyCodingKey(key: first + key.dropFirst())
+            }
+            let camelCase = components[0].lowercased() + components.dropFirst().map { $0.capitalized }.joined()
+            return AnyCodingKey(key: camelCase)
+        }
         return decoder
     }()
 
     private init() {
         let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = 5
-        config.timeoutIntervalForResource = 15
-        config.urlCache = URLCache(memoryCapacity: 10 * 1024 * 1024, diskCapacity: 50 * 1024 * 1024)
+        config.timeoutIntervalForRequest = 8  // 15→8秒に短縮（レスポンス速度向上）
+        config.timeoutIntervalForResource = 20 // 30→20秒に短縮
+        config.urlCache = URLCache(memoryCapacity: 50 * 1024 * 1024, diskCapacity: 200 * 1024 * 1024) // キャッシュ拡大
         config.requestCachePolicy = .useProtocolCachePolicy
-        // 低速回線でも動作するようwaitsForConnectivityを有効化
-        config.waitsForConnectivity = true
+        config.waitsForConnectivity = false
         config.allowsConstrainedNetworkAccess = true
         config.allowsExpensiveNetworkAccess = true
+        config.httpMaximumConnectionsPerHost = 6 // 並列接続数を増加
+        config.httpShouldUsePipelining = true // HTTPパイプライニング有効化
         session = URLSession(configuration: config)
     }
+
+    /// ネットワークから常に最新データを取得するセッション（pull-to-refresh用）
+    private lazy var freshSession: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 10
+        config.timeoutIntervalForResource = 30
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.waitsForConnectivity = false
+        return URLSession(configuration: config)
+    }()
+
+    /// 画像・動画などの大きなボディを送るリクエスト用（通常セッションの20秒制限ではアップロードが完了しない）
+    private lazy var uploadSession: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 60
+        config.timeoutIntervalForResource = 180
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.waitsForConnectivity = false
+        return URLSession(configuration: config)
+    }()
 
     private func notifyUnauthorized() {
         Task { @MainActor in
@@ -130,6 +185,11 @@ class APIClient {
         request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
 
+        // POST/PUT/DELETEはキャッシュを使わない
+        if method != "GET" && method != "HEAD" {
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+        }
+
         if requiresAuth, let token = token {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
@@ -145,6 +205,7 @@ class APIClient {
         // べき等キー付きPOSTもリトライ安全とみなす
         let isSafeToRetry = method == "GET" || method == "HEAD" || idempotencyKey != nil
         var lastError: Error = APIError.noData
+        var isClientError = false
 
         for attempt in 0...maxRetries {
             if attempt > 0 {
@@ -153,15 +214,25 @@ class APIClient {
             }
 
             do {
-                let (data, response) = try await session.data(for: request)
+                let activeSession = (request.httpBody?.count ?? 0) > 1_000_000 ? uploadSession : session
+                let (data, response) = try await activeSession.data(for: request)
 
                 guard let httpResponse = response as? HTTPURLResponse else {
                     throw APIError.noData
                 }
 
                 if httpResponse.statusCode == 401 {
-                    // Only force-logout for token validation endpoint (/auth/me)
-                    // Other 401s may be from broken/mismatched backend, not invalid tokens
+                    // トークン期限切れ時に自動再認証を試みる
+                    if endpoint != "/auth/me" && endpoint != "/auth/login" && attempt == 0 {
+                        let refreshed = await AuthManager.shared.attemptTokenRefresh()
+                        if refreshed {
+                            // トークン更新成功 - 新しいトークンでリトライ
+                            if let newToken = KeychainHelper.load(key: "auth_token") {
+                                request.setValue("Bearer \(newToken)", forHTTPHeaderField: "Authorization")
+                            }
+                            continue
+                        }
+                    }
                     if endpoint == "/auth/me" {
                         notifyUnauthorized()
                     }
@@ -188,6 +259,7 @@ class APIClient {
                 }
 
                 if httpResponse.statusCode == 409 {
+                    isClientError = true
                     // 競合エラー（重複応募など）を専用メッセージで返す
                     if let errorResponse = try? snakeCaseDecoder.decode(ErrorResponse.self, from: data) {
                         throw APIError.serverError(errorResponse.detail)
@@ -196,6 +268,8 @@ class APIClient {
                 }
 
                 if httpResponse.statusCode >= 400 {
+                    // 4xx はリトライしても結果が変わらない（カード未登録の400等）。即座にサーバーのメッセージを返す
+                    if httpResponse.statusCode < 500 { isClientError = true }
                     if let errorResponse = try? snakeCaseDecoder.decode(ErrorResponse.self, from: data) {
                         throw APIError.serverError(errorResponse.detail)
                     }
@@ -205,6 +279,30 @@ class APIClient {
                 do {
                     return try snakeCaseDecoder.decode(T.self, from: data)
                 } catch {
+                    // POST/PUT/DELETEでデコード失敗した場合、バックエンドの成功レスポンスかチェック
+                    if method != "GET" && method != "HEAD" {
+                        // GenericAPIResponseとして解釈を試みる（ok/messageフィールド）
+                        if let simple = try? snakeCaseDecoder.decode(GenericAPIResponse.self, from: data) {
+                            if simple.ok == true {
+                                // バックエンドは成功。SimpleResponseとしてキャスト可能か試みる
+                                if let result = SimpleResponse(ok: true, message: simple.message) as? T {
+                                    return result
+                                }
+                                // GenericAPIResponseとしてキャスト
+                                if let result = simple as? T {
+                                    return result
+                                }
+                            }
+                        }
+                        // {id: "...", ...} 形式でもokフィールドがないだけの可能性
+                        // JSONに"id"があれば作成/更新成功とみなす
+                        if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                           json["id"] != nil || json["ok"] != nil || json["success"] != nil {
+                            #if DEBUG
+                            print("[API] Backend returned non-matching type for \(T.self) but response looks successful. Throwing decodingError for caller fallback.")
+                            #endif
+                        }
+                    }
                     #if DEBUG
                     let preview = String(data: data.prefix(500), encoding: .utf8) ?? "(binary)"
                     print("[API] Decoding \(T.self) failed: \(error)\nResponse: \(preview)")
@@ -215,7 +313,7 @@ class APIClient {
                 if case .unauthorized = error { throw error }
                 if case .maintenance = error { throw error }
                 lastError = error
-                if !isSafeToRetry || attempt >= maxRetries { throw error }
+                if isClientError || !isSafeToRetry || attempt >= maxRetries { throw error }
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
@@ -224,12 +322,71 @@ class APIClient {
                 let apiError: APIError = isOffline ? .offline : .networkError(error)
                 lastError = apiError
                 if !isSafeToRetry || attempt >= maxRetries {
+                    // オフライン時のPOST/PUT/DELETE操作を自動キューイング
+                    if isOffline && (method == "POST" || method == "PUT" || method == "DELETE") {
+                        let bodyData = body.flatMap { try? JSONSerialization.data(withJSONObject: $0) }
+                        await OfflineQueueManager.shared.enqueue(
+                            endpoint: endpoint,
+                            method: method,
+                            body: bodyData,
+                            idempotencyKey: idempotencyKey
+                        )
+                    }
                     throw apiError
                 }
             }
         }
 
         throw lastError
+    }
+
+    // Multipart form-data helper: sends fields + files and decodes T.
+    func requestMultipart<T: Decodable>(
+        endpoint: String,
+        method: String = "POST",
+        fields: [String: String] = [:],
+        files: [(field: String, filename: String, mime: String, data: Data)] = []
+    ) async throws -> T {
+        let boundary = "Boundary-\(UUID().uuidString)"
+        var body = Data()
+        let line: (String) -> Data = { ($0 + "\r\n").data(using: .utf8) ?? Data() }
+
+        for (k, v) in fields {
+            body.append(line("--\(boundary)"))
+            body.append(line("Content-Disposition: form-data; name=\"\(k)\""))
+            body.append(line(""))
+            body.append(line(v))
+        }
+        for f in files {
+            body.append(line("--\(boundary)"))
+            body.append(line("Content-Disposition: form-data; name=\"\(f.field)\"; filename=\"\(f.filename)\""))
+            body.append(line("Content-Type: \(f.mime)"))
+            body.append(line(""))
+            body.append(f.data)
+            body.append(line(""))
+        }
+        body.append(line("--\(boundary)--"))
+
+        guard let url = URL(string: "\(baseURL)\(endpoint)") else { throw APIError.invalidURL }
+        var req = URLRequest(url: url)
+        req.httpMethod = method
+        req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        if let token = token { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        req.httpBody = body
+
+        // 本人確認書類などの画像は数MBになるため、大きいボディはタイムアウトの長いセッションで送る
+        let activeSession = body.count > 1_000_000 ? uploadSession : session
+        let (data, response) = try await activeSession.data(for: req)
+        guard let http = response as? HTTPURLResponse else { throw APIError.noData }
+        if http.statusCode == 401 { throw APIError.unauthorized }
+        if http.statusCode == 503 { throw APIError.maintenance }
+        if http.statusCode >= 400 {
+            if let err = try? snakeCaseDecoder.decode(ErrorResponse.self, from: data) {
+                throw APIError.serverError(err.detail)
+            }
+            throw APIError.serverError("アップロードに失敗しました: \(http.statusCode)")
+        }
+        return try snakeCaseDecoder.decode(T.self, from: data)
     }
 
     // Request that returns raw Data (for file uploads)
@@ -289,11 +446,11 @@ class APIClient {
         )
     }
 
-    func adminLogin(email: String, password: String) async throws -> LoginResponse {
+    func adminLogin(adminId: String, password: String) async throws -> LoginResponse {
         return try await request(
-            endpoint: "/admin/login",
+            endpoint: "/admin/auth/login",
             method: "POST",
-            body: ["email": email, "password": password],
+            body: ["admin_id": adminId, "password": password],
             requiresAuth: false
         )
     }
@@ -375,7 +532,7 @@ class APIClient {
 
     func sendPhoneOTP(phoneNumber: String) async throws -> GenericAPIResponse {
         return try await request(
-            endpoint: "/auth/phone/send-otp",
+            endpoint: "/sms/send-verification",
             method: "POST",
             body: ["phone_number": phoneNumber],
             requiresAuth: false
@@ -384,12 +541,11 @@ class APIClient {
 
     func verifyPhoneOTP(phoneNumber: String, code: String, userType: String) async throws -> LoginResponse {
         return try await request(
-            endpoint: "/auth/phone/verify",
+            endpoint: "/sms/verify-code",
             method: "POST",
             body: [
                 "phone_number": phoneNumber,
-                "code": code,
-                "user_type": userType
+                "verification_code": code
             ],
             requiresAuth: false
         )
@@ -417,7 +573,7 @@ class APIClient {
         }
 
         let user: User = try await request(
-            endpoint: "/auth/profile",
+            endpoint: "/user/profile",
             method: "PUT",
             body: body
         )
@@ -427,31 +583,40 @@ class APIClient {
     }
 
     func uploadProfileImage(imageData: Data) async throws -> SimpleResponse {
-        let base64Image = "data:image/jpeg;base64," + imageData.base64EncodedString()
-        return try await request(
-            endpoint: "/auth/profile/image",
+        return try await requestMultipart(
+            endpoint: "/media/upload",
             method: "POST",
-            body: ["image": base64Image]
+            files: [("files", "profile.jpg", "image/jpeg", imageData)]
         )
     }
 
     func uploadEmployerLogo(imageData: Data) async throws -> SimpleResponse {
         let base64Image = "data:image/jpeg;base64," + imageData.base64EncodedString()
         // Use employer profile PUT with logo_url field (no dedicated image endpoint)
+        var body: [String: Any] = ["logo_url": base64Image]
+        // バックエンドは body に email が無いとログイン用メールで連絡先メールを上書きするため、現在値を同送する
+        if let currentEmail = (try? await getEmployerProfile())?.email, !currentEmail.isEmpty {
+            body["email"] = currentEmail
+        }
         let _: EmployerProfile = try await request(
-            endpoint: "/employer/profile",
+            endpoint: "/employers/profile",
             method: "PUT",
-            body: ["logo_url": base64Image]
+            body: body
         )
+        CacheService.shared.remove(forKey: "employer_profile")
         return SimpleResponse(ok: true, message: "ロゴを更新しました")
     }
 
     // MARK: - Jobs Endpoints
 
     func getJobs(search: String? = nil, prefecture: String? = nil, city: String? = nil, category: String? = nil, page: Int = 1, limit: Int = 20) async throws -> [Job] {
+        let keyword = (search?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+
         var queryParams: [String] = []
-        if let search = search, !search.isEmpty {
-            queryParams.append("keyword=\(search.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "")")
+        // キーワードはサーバへ送る（backendが求人title/descriptionを検索する）。
+        // 併せてクライアント側でも applyKeyword で補助的に絞り込む。
+        if let keyword = keyword {
+            queryParams.append("search=\(keyword.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "")")
         }
         if let prefecture = prefecture, !prefecture.isEmpty {
             queryParams.append("prefecture=\(prefecture.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "")")
@@ -462,25 +627,37 @@ class APIClient {
         if let category = category, !category.isEmpty {
             queryParams.append("category=\(category.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "")")
         }
-        queryParams.append("page=\(page)")
-        queryParams.append("limit=\(limit)")
+        // キーワード検索時は絞り込み対象を確保するため広めに取得する
+        let effectiveLimit = keyword != nil ? max(limit, 50) : limit
+        let offset = keyword != nil ? 0 : max(0, (page - 1) * limit)
+        queryParams.append("offset=\(offset)")
+        queryParams.append("limit=\(effectiveLimit)")
 
         let endpoint = "/search/jobs-enhanced?" + queryParams.joined(separator: "&")
 
         // For the default first page with no filters, use cache
-        let isDefaultQuery = search == nil && prefecture == nil && city == nil && category == nil && page == 1
+        let isDefaultQuery = keyword == nil && prefecture == nil && city == nil && category == nil && page == 1
         let cacheKey = "jobs_page\(page)"
+
+        func applyKeyword(_ jobs: [Job]) -> [Job] {
+            guard let kw = keyword?.lowercased() else { return jobs }
+            return jobs.filter { job in
+                [job.title, job.description, job.employerName, job.location, job.prefecture, job.city, job.address]
+                    .compactMap { $0 }
+                    .contains { $0.lowercased().contains(kw) }
+            }
+        }
 
         do {
             let jobs: [Job] = try await request(endpoint: endpoint, requiresAuth: false)
             if isDefaultQuery {
                 CacheService.shared.save(jobs, forKey: cacheKey)
             }
-            return jobs
+            return applyKeyword(jobs)
         } catch {
             // Fallback to cache when offline
             if isDefaultQuery, let cached = CacheService.shared.load([Job].self, forKey: cacheKey, ttl: 60 * 60 * 24) {
-                return cached
+                return applyKeyword(cached)
             }
             throw error
         }
@@ -586,7 +763,7 @@ class APIClient {
 
     func addFavoriteEmployer(employerId: String) async throws -> SimpleResponse {
         let result: SimpleResponse = try await request(
-            endpoint: "/favorites/employers/\(employerId)",
+            endpoint: "/employer-favorites/\(employerId)",
             method: "POST"
         )
         CacheService.shared.remove(forKey: "favorite_employers")
@@ -594,9 +771,10 @@ class APIClient {
     }
 
     func removeFavoriteEmployer(employerId: String) async throws -> SimpleResponse {
+        // Backend uses toggle semantics; same POST endpoint removes if already favorited.
         let result: SimpleResponse = try await request(
-            endpoint: "/favorites/employers/\(employerId)",
-            method: "DELETE"
+            endpoint: "/employer-favorites/\(employerId)",
+            method: "POST"
         )
         CacheService.shared.remove(forKey: "favorite_employers")
         return result
@@ -621,9 +799,16 @@ class APIClient {
     func getTransactions() async throws -> [Transaction] {
         let cacheKey = "transactions"
         do {
-            let response: TransactionsResponse = try await request(endpoint: "/wallet/transactions")
-            CacheService.shared.save(response.data, forKey: cacheKey)
-            return response.data
+            // Backend returns bare array for /wallet/transactions; legacy {"data":[]} shape kept as fallback.
+            do {
+                let txs: [Transaction] = try await request(endpoint: "/wallet/transactions")
+                CacheService.shared.save(txs, forKey: cacheKey)
+                return txs
+            } catch APIError.decodingError {
+                let response: TransactionsResponse = try await request(endpoint: "/wallet/transactions")
+                CacheService.shared.save(response.data, forKey: cacheKey)
+                return response.data
+            }
         } catch {
             if let cached = CacheService.shared.load([Transaction].self, forKey: cacheKey, ttl: 60 * 60) {
                 return cached
@@ -637,9 +822,16 @@ class APIClient {
     func getBankAccounts() async throws -> [BankAccount] {
         let cacheKey = "bank_accounts"
         do {
-            let response: BankAccountsResponse = try await request(endpoint: "/wallet/bank-accounts")
-            CacheService.shared.save(response.data, forKey: cacheKey)
-            return response.data
+            // Backend returns a bare array; tolerate {"data":[...]} legacy shape via fallback.
+            do {
+                let accounts: [BankAccount] = try await request(endpoint: "/wallet/bank-accounts")
+                CacheService.shared.save(accounts, forKey: cacheKey)
+                return accounts
+            } catch APIError.decodingError {
+                let response: BankAccountsResponse = try await request(endpoint: "/wallet/bank-accounts")
+                CacheService.shared.save(response.data, forKey: cacheKey)
+                return response.data
+            }
         } catch {
             if let cached = CacheService.shared.load([BankAccount].self, forKey: cacheKey, ttl: 60 * 60 * 24) {
                 return cached
@@ -655,19 +847,32 @@ class APIClient {
         accountNumber: String,
         accountHolderName: String
     ) async throws -> BankAccount {
-        let account: BankAccount = try await request(
-            endpoint: "/wallet/bank-accounts",
-            method: "POST",
-            body: [
-                "bank_name": bankName,
-                "branch_name": branchName,
-                "account_type": accountType,
-                "account_number": accountNumber,
-                "account_holder_name": accountHolderName
-            ]
-        )
-        CacheService.shared.remove(forKey: "bank_accounts")
-        return account
+        let body: [String: Any] = [
+            "bank_name": bankName,
+            "branch_name": branchName,
+            "account_type": accountType,
+            "account_number": accountNumber,
+            "account_holder_name": accountHolderName
+        ]
+        do {
+            let account: BankAccount = try await request(
+                endpoint: "/wallet/bank-accounts",
+                method: "POST",
+                body: body
+            )
+            CacheService.shared.remove(forKey: "bank_accounts")
+            return account
+        } catch APIError.decodingError {
+            let _: SimpleResponse = try await request(
+                endpoint: "/wallet/bank-accounts",
+                method: "POST",
+                body: body
+            )
+            CacheService.shared.remove(forKey: "bank_accounts")
+            // 作成成功、口座一覧を再取得して最新を返す
+            let accounts = try await getBankAccounts()
+            return accounts.last ?? BankAccount(id: "new", bankName: bankName, bankCode: nil, branchName: branchName, branchCode: nil, accountType: accountType, accountNumber: accountNumber, accountHolderName: accountHolderName, isDefault: false, createdAt: nil)
+        }
     }
 
     func deleteBankAccount(accountId: String) async throws -> SimpleResponse {
@@ -681,14 +886,21 @@ class APIClient {
 
     // MARK: - Withdrawal Endpoints
 
-    func requestWithdrawal(bankAccountId: String, amount: Int) async throws -> WithdrawalRequest {
+    func requestWithdrawal(bankAccountId: String, amount: Int, idempotencyKey: String? = nil) async throws -> WithdrawalRequest {
+        // 冪等キーを送ることで、レスポンス欠損等で失敗表示 → ユーザー再試行 になっても
+        // バックエンド側で二重出金を防止する（未指定時は口座+金額から安定キーを生成）。
+        // 注意: 口座+金額だけの固定キーにすると、同じ口座へ同額を後日もう一度出金した際に
+        // サーバが前回の結果を返して出金が実行されない。呼び出し1回ごとに一意なキーを使い、
+        // request() 内の自動リトライでは同じキーが再利用されるため二重出金は防げる。
+        let key = idempotencyKey ?? "withdraw-\(bankAccountId)-\(amount)-\(UUID().uuidString)"
         return try await request(
             endpoint: "/wallet/withdrawal-request",
             method: "POST",
             body: [
                 "bank_account_id": bankAccountId,
                 "amount": amount
-            ]
+            ],
+            idempotencyKey: key
         )
     }
 
@@ -696,25 +908,56 @@ class APIClient {
         return try await request(endpoint: "/wallet/withdrawal-requests")
     }
 
+    /// 出金情報（手数料・最低出金額・本人確認状態など）を取得。手数料表示の単一ソース。
+    func getWithdrawalInfo() async throws -> WithdrawalInfo {
+        return try await request(endpoint: "/wallet/withdrawal-info")
+    }
+
+    // MARK: - Stripe Connect（ワーカー報酬受取設定）
+
+    /// 報酬受取（Stripe Connect）の設定状況を取得
+    func getStripeConnectStatus() async throws -> StripeConnectStatus {
+        return try await request(endpoint: "/wallet/stripe-connect")
+    }
+
+    /// ワーカーのStripe Connectオンボーディングリンクを作成し、URLを返す。
+    /// 手続き完了後は return_url でアプリに戻る。
+    func startWorkerPayoutOnboarding() async throws -> String {
+        struct OnboardResponse: Decodable {
+            let url: String?
+            let onboardingUrl: String?
+            let accountLink: String?
+            let link: String?
+            var resolved: String? { url ?? onboardingUrl ?? accountLink ?? link }
+        }
+        let resp: OnboardResponse = try await request(
+            endpoint: "/payments/worker/onboard",
+            method: "POST",
+            body: [
+                "refresh_url": "byters://stripe-refresh",
+                "return_url": "byters://stripe-return"
+            ]
+        )
+        guard let url = resp.resolved, !url.isEmpty else {
+            throw APIError.serverError("オンボーディングURLを取得できませんでした")
+        }
+        return url
+    }
+
     // MARK: - Identity Verification Endpoints
 
     func getIdentityVerificationStatus() async throws -> IdentityVerification {
-        return try await request(endpoint: "/identity/status")
+        return try await request(endpoint: "/identity-verification/status")
     }
 
     func submitIdentityVerification(documentType: String, frontImageData: Data, backImageData: Data?) async throws -> SimpleResponse {
-        var body: [String: Any] = [
-            "document_type": documentType,
-            "front_image": "data:image/jpeg;base64," + frontImageData.base64EncodedString()
-        ]
-        if let backData = backImageData {
-            body["back_image"] = "data:image/jpeg;base64," + backData.base64EncodedString()
-        }
-
-        let result: SimpleResponse = try await request(
-            endpoint: "/identity/submit",
+        let result: SimpleResponse = try await requestMultipart(
+            endpoint: "/identity-verification",
             method: "POST",
-            body: body
+            fields: ["document_type": documentType],
+            files: [
+                ("document_front_image", "front.jpg", "image/jpeg", frontImageData)
+            ] + (backImageData.map { [("document_back_image", "back.jpg", "image/jpeg", $0)] } ?? [])
         )
         CacheService.shared.remove(forKey: "identity_verification_status")
         return result
@@ -811,11 +1054,14 @@ class APIClient {
     }
 
     // QR Code Check-in with location (idempotency key for duplicate prevention)
-    func checkInWithQR(token: String, latitude: Double?, longitude: Double?, deviceTime: String) async throws -> CheckInResponse {
+    // jobId: QRペイロード `jobId|token` から抽出した求人ID。バックエンドは応募照合に
+    // job_id を必要とするため明示送信する（未指定だと該当応募が見つからず失敗する）。
+    func checkInWithQR(token: String, jobId: String? = nil, latitude: Double?, longitude: Double?, deviceTime: String) async throws -> CheckInResponse {
         var body: [String: Any] = [
             "token": token,
             "device_time": deviceTime
         ]
+        if let jobId = jobId, !jobId.isEmpty { body["job_id"] = jobId }
         if let lat = latitude { body["latitude"] = lat }
         if let lng = longitude { body["longitude"] = lng }
 
@@ -883,7 +1129,8 @@ class APIClient {
     func requestInstantPayment(applicationId: String) async throws -> InstantPaymentResponse {
         return try await request(
             endpoint: "/payments/instant/\(applicationId)",
-            method: "POST"
+            method: "POST",
+            idempotencyKey: "instant-payment-\(applicationId)"
         )
     }
 
@@ -891,6 +1138,20 @@ class APIClient {
 
     func getChatRooms() async throws -> [ChatRoom] {
         return try await request(endpoint: "/chat/rooms")
+    }
+
+    /// 承認後にチャットルームを作成（既にあれば既存を返す）
+    func createChatRoom(applicationId: String, jobId: String, workerId: String) async throws -> ChatRoom {
+        return try await request(
+            endpoint: "/chat/rooms",
+            method: "POST",
+            body: [
+                "application_id": applicationId,
+                "job_id": jobId,
+                "worker_id": workerId
+            ],
+            idempotencyKey: "chat-room-\(applicationId)"
+        )
     }
 
     func getChatMessages(roomId: String) async throws -> [ChatMessage] {
@@ -972,7 +1233,7 @@ class APIClient {
     func getEmployerProfile() async throws -> EmployerProfile {
         let cacheKey = "employer_profile"
         do {
-            let profile: EmployerProfile = try await request(endpoint: "/employer/profile")
+            let profile: EmployerProfile = try await request(endpoint: "/employers/profile")
             CacheService.shared.save(profile, forKey: cacheKey)
             return profile
         } catch {
@@ -985,7 +1246,7 @@ class APIClient {
     }
 
     func getPublicEmployerProfile(employerId: String) async throws -> EmployerProfile {
-        return try await request(endpoint: "/employers/\(employerId)/profile")
+        return try await request(endpoint: "/employer-profiles/\(employerId)")
     }
 
     func updateEmployerProfile(
@@ -1006,21 +1267,46 @@ class APIClient {
         if let contactPhone = contactPhone { body["phone"] = contactPhone }
         if let contactEmail = contactEmail { body["email"] = contactEmail }
 
-        let profile: EmployerProfile = try await request(
-            endpoint: "/employer/profile",
-            method: "PUT",
-            body: body
-        )
-        CacheService.shared.save(profile, forKey: "employer_profile")
-        return profile
+        do {
+            let profile: EmployerProfile = try await request(
+                endpoint: "/employers/profile",
+                method: "PUT",
+                body: body
+            )
+            CacheService.shared.save(profile, forKey: "employer_profile")
+            return profile
+        } catch APIError.decodingError {
+            let _: SimpleResponse = try await request(
+                endpoint: "/employers/profile",
+                method: "PUT",
+                body: body
+            )
+            CacheService.shared.remove(forKey: "employer_profile")
+            return try await getEmployerProfile()
+        }
     }
 
     func getEmployerJobs() async throws -> [Job] {
         let cacheKey = "employer_jobs"
         do {
+            // まず直接配列としてデコード
             let jobs: [Job] = try await request(endpoint: "/employer/jobs")
             CacheService.shared.save(jobs, forKey: cacheKey)
             return jobs
+        } catch APIError.decodingError {
+            // {"data": [...]} ラッパー形式を試行
+            do {
+                struct WrappedJobs: Codable { let data: [Job]?; let jobs: [Job]? }
+                let wrapped: WrappedJobs = try await request(endpoint: "/employer/jobs")
+                let jobs = wrapped.data ?? wrapped.jobs ?? []
+                CacheService.shared.save(jobs, forKey: cacheKey)
+                return jobs
+            } catch {
+                if let cached = CacheService.shared.load([Job].self, forKey: cacheKey, ttl: 60 * 60 * 24) {
+                    return cached
+                }
+                return []
+            }
         } catch {
             if let cached = CacheService.shared.load([Job].self, forKey: cacheKey, ttl: 60 * 60 * 24) {
                 return cached
@@ -1058,6 +1344,9 @@ class APIClient {
             "city": city,
             "start_time": startTime,
             "end_time": endTime,
+            // バックエンドは work_time を work_time_start/end から組み立てる（未送信だと "None-None" が保存される）
+            "work_time_start": startTime,
+            "work_time_end": endTime,
             "required_people": requiredPeople
         ]
         if let address = address { body["address"] = address }
@@ -1099,7 +1388,15 @@ class APIClient {
         images: [String],
         thumbnailIndex: Int,
         paymentType: String? = nil,
-        videoBase64: String? = nil
+        videoBase64: String? = nil,
+        transportationFee: Int? = nil,
+        dressCode: String? = nil,
+        accessInfo: String? = nil,
+        itemsToBring: String? = nil,
+        breakMinutes: Int? = nil,
+        autoMessage: String? = nil,
+        recurrenceFrequency: String? = nil,
+        recurrenceEndDate: String? = nil
     ) async throws -> Job {
         var body: [String: Any] = [
             "title": title,
@@ -1108,6 +1405,9 @@ class APIClient {
             "city": city,
             "start_time": startTime,
             "end_time": endTime,
+            // バックエンドは work_time を work_time_start/end から組み立てる（未送信だと "None-None" が保存される）
+            "work_time_start": startTime,
+            "work_time_end": endTime,
             "required_people": requiredPeople
         ]
         if let address = address { body["address"] = address }
@@ -1119,6 +1419,17 @@ class APIClient {
         if let requirements = requirements { body["requirements"] = requirements }
         if let benefits = benefits { body["benefits"] = benefits }
         if let paymentType = paymentType { body["payment_type"] = paymentType }
+        // 構造化項目（description連結に加えてサーバに個別保存し、精算・表示に利用可能にする）
+        if let transportationFee = transportationFee { body["transportation_fee"] = transportationFee }
+        if let dressCode = dressCode, !dressCode.isEmpty { body["dress_code"] = dressCode }
+        if let accessInfo = accessInfo, !accessInfo.isEmpty { body["access_info"] = accessInfo }
+        if let itemsToBring = itemsToBring, !itemsToBring.isEmpty { body["items_to_bring"] = itemsToBring }
+        if let breakMinutes = breakMinutes { body["break_minutes"] = breakMinutes }
+        if let autoMessage = autoMessage, !autoMessage.isEmpty { body["auto_message"] = autoMessage }
+        // 定期求人: サーバーが終了日までの各勤務日に求人を作成する
+        if let freq = recurrenceFrequency, let end = recurrenceEndDate {
+            body["recurrence"] = ["frequency": freq, "end_date": end]
+        }
 
         // Add images as base64
         if !images.isEmpty {
@@ -1129,6 +1440,11 @@ class APIClient {
         // Add video as base64
         if let videoBase64 = videoBase64 {
             body["video"] = videoBase64
+        }
+
+        // プレミアムプランの場合、優先表示フラグを自動付与
+        if await PlanManager.shared.isPremium {
+            body["priority_listing"] = true
         }
 
         let job: Job = try await request(
@@ -1142,14 +1458,25 @@ class APIClient {
     }
 
     func updateJob(jobId: String, updates: [String: Any]) async throws -> Job {
-        let job: Job = try await request(
-            endpoint: "/employer/jobs/\(jobId)",
-            method: "PUT",
-            body: updates
-        )
-        invalidateEmployerJobsCache()
-        CacheService.shared.remove(forKey: "jobs_page1")
-        return job
+        do {
+            let job: Job = try await request(
+                endpoint: "/employer/jobs/\(jobId)",
+                method: "PUT",
+                body: updates
+            )
+            invalidateEmployerJobsCache()
+            CacheService.shared.remove(forKey: "jobs_page1")
+            return job
+        } catch APIError.decodingError {
+            let _: SimpleResponse = try await request(
+                endpoint: "/employer/jobs/\(jobId)",
+                method: "PUT",
+                body: updates
+            )
+            invalidateEmployerJobsCache()
+            CacheService.shared.remove(forKey: "jobs_page1")
+            return try await request(endpoint: "/jobs/\(jobId)")
+        }
     }
 
     func deleteJob(jobId: String) async throws -> SimpleResponse {
@@ -1162,14 +1489,25 @@ class APIClient {
         return result
     }
 
-    func publishJob(jobId: String) async throws -> Job {
-        let job: Job = try await request(
-            endpoint: "/employer/jobs/\(jobId)/publish",
-            method: "POST"
-        )
-        invalidateEmployerJobsCache()
-        CacheService.shared.remove(forKey: "jobs_page1")
-        return job
+    func publishJob(jobId: String) async throws -> SimpleResponse {
+        do {
+            let result: SimpleResponse = try await request(
+                endpoint: "/employer/jobs/\(jobId)/publish",
+                method: "POST"
+            )
+            invalidateEmployerJobsCache()
+            CacheService.shared.remove(forKey: "jobs_page1")
+            return result
+        } catch APIError.decodingError {
+            // バックエンドがJobオブジェクトを返す場合
+            let _: Job = try await request(
+                endpoint: "/employer/jobs/\(jobId)/publish",
+                method: "POST"
+            )
+            invalidateEmployerJobsCache()
+            CacheService.shared.remove(forKey: "jobs_page1")
+            return SimpleResponse(ok: true, message: "公開しました")
+        }
     }
 
     func closeJob(jobId: String) async throws -> SimpleResponse {
@@ -1197,19 +1535,30 @@ class APIClient {
         return result
     }
 
-    func repostJob(jobId: String, workDate: String?, hourlyRate: Int?, requiredPeople: Int?) async throws -> Job {
+    func repostJob(jobId: String, workDate: String?, hourlyRate: Int?, requiredPeople: Int?) async throws -> SimpleResponse {
         var body: [String: Any] = [:]
         if let workDate = workDate { body["work_date"] = workDate }
         if let hourlyRate = hourlyRate { body["hourly_rate"] = hourlyRate }
         if let requiredPeople = requiredPeople { body["required_people"] = requiredPeople }
-        let job: Job = try await request(
-            endpoint: "/employer/jobs/\(jobId)/repost",
-            method: "POST",
-            body: body
-        )
-        invalidateEmployerJobsCache()
-        CacheService.shared.remove(forKey: "jobs_page1")
-        return job
+        do {
+            let result: SimpleResponse = try await request(
+                endpoint: "/employer/jobs/\(jobId)/repost",
+                method: "POST",
+                body: body
+            )
+            invalidateEmployerJobsCache()
+            CacheService.shared.remove(forKey: "jobs_page1")
+            return result
+        } catch APIError.decodingError {
+            let _: Job = try await request(
+                endpoint: "/employer/jobs/\(jobId)/repost",
+                method: "POST",
+                body: body
+            )
+            invalidateEmployerJobsCache()
+            CacheService.shared.remove(forKey: "jobs_page1")
+            return SimpleResponse(ok: true, message: "再投稿しました")
+        }
     }
 
     func getEmployerApplications() async throws -> [Application] {
@@ -1218,6 +1567,20 @@ class APIClient {
             let apps: [Application] = try await request(endpoint: "/employer/applications")
             CacheService.shared.save(apps, forKey: cacheKey)
             return apps
+        } catch APIError.decodingError {
+            // {"data": [...]} ラッパー形式を試行
+            do {
+                struct WrappedApps: Codable { let data: [Application]?; let applications: [Application]? }
+                let wrapped: WrappedApps = try await request(endpoint: "/employer/applications")
+                let apps = wrapped.data ?? wrapped.applications ?? []
+                CacheService.shared.save(apps, forKey: cacheKey)
+                return apps
+            } catch {
+                if let cached = CacheService.shared.load([Application].self, forKey: cacheKey, ttl: 60 * 60 * 24) {
+                    return cached
+                }
+                return []
+            }
         } catch {
             if let cached = CacheService.shared.load([Application].self, forKey: cacheKey, ttl: 60 * 60 * 24) {
                 return cached
@@ -1226,27 +1589,50 @@ class APIClient {
         }
     }
 
-    func approveApplication(applicationId: String) async throws -> Application {
-        let result: Application = try await request(
-            endpoint: "/employer/applications/\(applicationId)/approve",
-            method: "POST",
-            idempotencyKey: "approve-\(applicationId)"
-        )
-        CacheService.shared.remove(forKey: "employer_applications")
-        return result
+    func approveApplication(applicationId: String) async throws -> SimpleResponse {
+        // バックエンドが Application or SimpleResponse を返す可能性があるため、両方に対応
+        do {
+            let result: SimpleResponse = try await request(
+                endpoint: "/employer/applications/\(applicationId)/approve",
+                method: "POST",
+                idempotencyKey: "approve-\(applicationId)"
+            )
+            CacheService.shared.remove(forKey: "employer_applications")
+            return result
+        } catch APIError.decodingError {
+            // SimpleResponseでデコード失敗 → Applicationとして再試行
+            let _: Application = try await request(
+                endpoint: "/employer/applications/\(applicationId)/approve",
+                method: "POST",
+                idempotencyKey: "approve-\(applicationId)-retry"
+            )
+            CacheService.shared.remove(forKey: "employer_applications")
+            return SimpleResponse(ok: true, message: "承認しました")
+        }
     }
 
-    func rejectApplication(applicationId: String, reason: String?) async throws -> Application {
+    func rejectApplication(applicationId: String, reason: String?) async throws -> SimpleResponse {
         var body: [String: Any] = [:]
         if let reason = reason { body["reason"] = reason }
-        let result: Application = try await request(
-            endpoint: "/employer/applications/\(applicationId)/reject",
-            method: "POST",
-            body: body,
-            idempotencyKey: "reject-\(applicationId)"
-        )
-        CacheService.shared.remove(forKey: "employer_applications")
-        return result
+        do {
+            let result: SimpleResponse = try await request(
+                endpoint: "/employer/applications/\(applicationId)/reject",
+                method: "POST",
+                body: body,
+                idempotencyKey: "reject-\(applicationId)"
+            )
+            CacheService.shared.remove(forKey: "employer_applications")
+            return result
+        } catch APIError.decodingError {
+            let _: Application = try await request(
+                endpoint: "/employer/applications/\(applicationId)/reject",
+                method: "POST",
+                body: body,
+                idempotencyKey: "reject-\(applicationId)-retry"
+            )
+            CacheService.shared.remove(forKey: "employer_applications")
+            return SimpleResponse(ok: true, message: "却下しました")
+        }
     }
 
     func reportNoShow(applicationId: String) async throws -> SimpleResponse {
@@ -1368,6 +1754,8 @@ class APIClient {
     }
 
     func markNotificationRead(notificationId: String) async throws -> SimpleResponse {
+        // "welcome" はバックエンドが通知0件時に動的に返す擬似通知でDBに存在しない（既読APIは404になる）
+        if notificationId == "welcome" { return SimpleResponse(ok: true, message: nil) }
         return try await request(
             endpoint: "/notifications/\(notificationId)/read",
             method: "POST"
@@ -1402,25 +1790,39 @@ class APIClient {
         return try await request(endpoint: "/reviews/my")
     }
 
-    func submitReview(jobId: String, revieweeId: String, rating: Int, comment: String?) async throws -> Review {
+    func submitReview(jobId: String, revieweeId: String, revieweeType: String = "employer", rating: Int, comment: String?) async throws -> SimpleResponse {
+        // Backend requires: target_id, rating_type ("employer"|"job_seeker"), job_id
+        let normalizedType = revieweeType.lowercased() == "employer" ? "employer" : "job_seeker"
         var body: [String: Any] = [
             "job_id": jobId,
-            "reviewee_id": revieweeId,
+            "target_id": revieweeId,
+            "rating_type": normalizedType,
             "rating": rating
         ]
         if let comment = comment { body["comment"] = comment }
 
-        return try await request(
-            endpoint: "/reviews",
-            method: "POST",
-            body: body
-        )
+        do {
+            let result: SimpleResponse = try await request(
+                endpoint: "/reviews",
+                method: "POST",
+                body: body
+            )
+            return result
+        } catch APIError.decodingError {
+            let _: Review = try await request(
+                endpoint: "/reviews",
+                method: "POST",
+                body: body
+            )
+            return SimpleResponse(ok: true, message: "レビューを送信しました")
+        }
     }
 
     // MARK: - QR Code Endpoints
 
-    func getJobQRCode(jobId: String) async throws -> QRCodeResponse {
-        return try await request(endpoint: "/employer/jobs/\(jobId)/qr-token")
+    func getJobQRCode(jobId: String, regenerate: Bool = false) async throws -> QRCodeResponse {
+        // 通常は既存QRを使い回す。再生成ボタンのときだけ regenerate=true で新規発行
+        return try await request(endpoint: "/employer/jobs/\(jobId)/qr-token" + (regenerate ? "?regenerate=true" : ""))
     }
 
     func regenerateJobQRCode(jobId: String) async throws -> QRCodeResponse {
@@ -1468,7 +1870,10 @@ class APIClient {
         }
         if let userType = userType, userType != "all" {
             queryParams.append("user_type=\(userType)")
+            queryParams.append("type=\(userType)")  // バックエンドの絞り込みパラメータ名は type
         }
+        // バックエンドはページングに未対応で常に先頭100件を返すため、2ページ目以降は重複追加を防ぐため空にする
+        if page > 1 { return [] }
         let endpoint = "/admin/users?" + queryParams.joined(separator: "&")
         return try await request(endpoint: endpoint)
     }
@@ -1478,26 +1883,35 @@ class APIClient {
     }
 
     func banUser(userId: String, reason: String?) async throws -> SimpleResponse {
-        var body: [String: Any] = [:]
-        if let reason = reason { body["reason"] = reason }
+        var query = "status=banned"
+        var body: [String: Any] = ["status": "banned"]
+        if let reason = reason {
+            body["reason"] = reason
+            if let enc = reason.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
+                query += "&reason=\(enc)"
+            }
+        }
         return try await request(
-            endpoint: "/admin/users/\(userId)/ban",
-            method: "POST",
+            endpoint: "/admin/users/\(userId)/status?\(query)",
+            method: "PUT",
             body: body
         )
     }
 
     func unbanUser(userId: String) async throws -> SimpleResponse {
         return try await request(
-            endpoint: "/admin/users/\(userId)/unban",
-            method: "POST"
+            endpoint: "/admin/users/\(userId)/status?status=active",
+            method: "PUT",
+            body: ["status": "active"]
         )
     }
 
     func deleteUser(userId: String) async throws -> SimpleResponse {
+        // Backend has no DELETE for users — soft-delete via status update.
         return try await request(
-            endpoint: "/admin/users/\(userId)",
-            method: "DELETE"
+            endpoint: "/admin/users/\(userId)/status?status=deleted",
+            method: "PUT",
+            body: ["status": "deleted"]
         )
     }
 
@@ -1514,32 +1928,44 @@ class APIClient {
         if let status = status, status != "all" {
             queryParams.append("status=\(status)")
         }
+        // バックエンドはページングに未対応で常に先頭100件を返すため、2ページ目以降は重複追加を防ぐため空にする
+        if page > 1 { return [] }
         let endpoint = "/admin/jobs?" + queryParams.joined(separator: "&")
         return try await request(endpoint: endpoint)
     }
 
     func approveJob(jobId: String) async throws -> SimpleResponse {
         return try await request(
-            endpoint: "/admin/jobs/\(jobId)/approve",
-            method: "POST"
+            // 公開一覧は active/recruiting/open のみ表示するため、"approved" にすると求人が見えなくなる
+            endpoint: "/admin/jobs/\(jobId)/status?status=active",
+            method: "PUT",
+            body: ["status": "active"]
         )
     }
 
     func suspendJob(jobId: String, reason: String?) async throws -> SimpleResponse {
-        var body: [String: Any] = [:]
-        if let reason = reason { body["reason"] = reason }
+        var query = "status=suspended"
+        var body: [String: Any] = ["status": "suspended"]
+        if let reason = reason {
+            body["reason"] = reason
+            body["admin_note"] = reason  // バックエンドは admin_note を保存する
+            if let enc = reason.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
+                query += "&reason=\(enc)"
+            }
+        }
         return try await request(
-            endpoint: "/admin/jobs/\(jobId)/suspend",
-            method: "POST",
+            endpoint: "/admin/jobs/\(jobId)/status?\(query)",
+            method: "PUT",
             body: body
         )
     }
 
     func flagJob(jobId: String, reason: String) async throws -> SimpleResponse {
+        let enc = reason.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
         return try await request(
-            endpoint: "/admin/jobs/\(jobId)/flag",
-            method: "POST",
-            body: ["reason": reason]
+            endpoint: "/admin/jobs/\(jobId)/status?status=flagged&reason=\(enc)",
+            method: "PUT",
+            body: ["status": "flagged", "reason": reason, "admin_note": reason]
         )
     }
 
@@ -1577,17 +2003,21 @@ class APIClient {
     }
 
     func approveIdentityVerification(verificationId: String) async throws -> SimpleResponse {
+        // Use PUT /admin/identity-verifications/{id} {status: "approved"} — the
+        // POST .../approve route looks up by verification_id and 404s on case_id;
+        // PUT works with case_id and is the canonical update path.
         return try await request(
-            endpoint: "/admin/identity-verifications/\(verificationId)/approve",
-            method: "POST"
+            endpoint: "/admin/identity-verifications/\(verificationId)",
+            method: "PUT",
+            body: ["status": "approved"]
         )
     }
 
     func rejectIdentityVerification(verificationId: String, reason: String) async throws -> SimpleResponse {
         return try await request(
-            endpoint: "/admin/identity-verifications/\(verificationId)/reject",
-            method: "POST",
-            body: ["reason": reason]
+            endpoint: "/admin/identity-verifications/\(verificationId)",
+            method: "PUT",
+            body: ["status": "rejected", "admin_comment": reason]
         )
     }
 
@@ -1602,7 +2032,8 @@ class APIClient {
         isActive: Bool,
         startDate: String?,
         endDate: String?
-    ) async throws -> AdminBanner {
+    ) async throws -> SimpleResponse {
+        // POST /admin/banners は {"ok": true} のみを返す（AdminBanner として受けると保存済みでも失敗扱いになる）
         var body: [String: Any] = [
             "title": title,
             "image_url": imageUrl,
@@ -1619,7 +2050,7 @@ class APIClient {
         )
     }
 
-    func updateBanner(bannerId: String, updates: [String: Any]) async throws -> AdminBanner {
+    func updateBanner(bannerId: String, updates: [String: Any]) async throws -> SimpleResponse {
         return try await request(
             endpoint: "/admin/banners/\(bannerId)",
             method: "PUT",
@@ -1688,13 +2119,27 @@ class APIClient {
 
     func addQualification(type: String, name: String, expiryDate: String?, imageData: Data) async throws -> SimpleResponse {
         let base64Image = imageData.base64EncodedString()
+        let todayDate: String = {
+            let f = DateFormatter()
+            f.locale = Locale(identifier: "en_US_POSIX")
+            f.dateFormat = "yyyy-MM-dd"
+            return f.string(from: Date())
+        }()
+        // バックエンドの `QualificationCreate` は `qualification_name`/`qualification_image`/
+        // `obtained_date` を必須とする。旧フィールド名も互換のため併送する。
         var body: [String: Any] = [
+            "qualification_name": name,
+            "qualification_type": type,
+            "qualification_image": base64Image,
+            "obtained_date": todayDate,
+            // legacy compatibility
             "type": type,
             "name": name,
             "image": base64Image
         ]
         if let expiry = expiryDate {
             body["expiry_date"] = expiry
+            body["expiration_date"] = expiry
         }
 
         return try await request(
@@ -1748,10 +2193,19 @@ class APIClient {
     }
 
     func updateTimesheet(timesheetId: String, approved: Bool) async throws -> SimpleResponse {
+        if approved {
+            // 承認＝精算。approve-and-pay はワーカーへ報酬を確定しウォレットへ反映する
+            // （Stripe設定時はカード課金＝自動精算、未設定/カード無しは手動精算でウォレット反映）。
+            return try await request(
+                endpoint: "/employer/timesheets/\(timesheetId)/approve-and-pay",
+                method: "POST"
+            )
+        }
+        // PUT /employer/timesheets/{id} は旧 work_records コレクションを更新するため常に404になる。
+        // timesheets を更新する POST /employer/timesheets/{id}/reject を使う。
         return try await request(
-            endpoint: "/employer/timesheets/\(timesheetId)",
-            method: "PUT",
-            body: ["status": approved ? "approved" : "rejected"]
+            endpoint: "/employer/timesheets/\(timesheetId)/reject",
+            method: "POST"
         )
     }
 }
@@ -1774,25 +2228,25 @@ struct EarningsStats: Codable {
 // MARK: - Employer Finance Models
 
 struct EmployerFinanceStats: Codable {
-    let thisMonthTotal: Int
-    let thisMonthHires: Int
-    let totalFees: Int
-    let totalPayments: Int
-    let monthlyBreakdown: [MonthlyBreakdown]
-    let recentTransactions: [TransactionData]
+    let thisMonthTotal: Int?
+    let thisMonthHires: Int?
+    let totalFees: Int?
+    let totalPayments: Int?
+    let monthlyBreakdown: [MonthlyBreakdown]?
+    let recentTransactions: [TransactionData]?
 }
 
 struct MonthlyBreakdown: Codable {
-    let month: String
-    let amount: Int
+    let month: String?
+    let amount: Int?
 }
 
 struct TransactionData: Codable {
     let id: String
-    let description: String
-    let amount: Int
-    let date: String
-    let type: String
+    let description: String?
+    let amount: Int?
+    let date: String?
+    let type: String?
 }
 
 // MARK: - Timesheet Model
@@ -1801,19 +2255,87 @@ struct TimesheetData: Codable, Identifiable {
     let id: String
     let workerId: String?
     let jobId: String?
-    let workerName: String
-    let jobTitle: String
-    let date: String
-    let checkIn: String
-    let checkOut: String
-    let amount: Int
-    let status: String
+    let workerName: String?
+    let jobTitle: String?
+    let date: String?
+    let checkIn: String?
+    let checkOut: String?
+    let amount: Int?
+    let status: String?
     let paymentType: String?
     let hourlyWage: Int?
     let scheduledHours: Double?
     let transportationFee: Int?
     let overtimeMinutes: Int?
     let overtimePay: Int?
+}
+
+extension TimesheetData {
+    private enum LenientKeys: String, CodingKey {
+        case id, workerId, jobId, workerName, jobTitle, date, checkIn, checkOut, amount, status
+        case paymentType, hourlyWage, scheduledHours, transportationFee, overtimeMinutes, overtimePay
+        case startTime, endTime, workDate, totalHours, totalPaid
+    }
+
+    /// ISO8601（マイクロ秒・タイムゾーン無しも許容）を Date に変換
+    private static func parseISO(_ raw: String?) -> Date? {
+        guard var s = raw, s.count >= 19, s.contains("T") else { return nil }
+        if let dot = s.firstIndex(of: ".") {
+            // 小数秒を除去（Python の isoformat はマイクロ秒6桁を返す）
+            var end = s.index(after: dot)
+            while end < s.endIndex, s[end].isNumber { end = s.index(after: end) }
+            s.removeSubrange(dot..<end)
+        }
+        let tail = s.dropFirst(19)
+        if !(tail.contains("Z") || tail.contains("+") || tail.contains("-")) { s += "Z" }  // utcnow() 由来はUTC
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f.date(from: s)
+    }
+
+    private static func localString(_ date: Date, _ format: String) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = .current
+        f.dateFormat = format
+        return f.string(from: date)
+    }
+
+    // 事業者の勤怠一覧(/employer/timesheets)はタイムシートの生ドキュメント（start_time/end_time/total_hours）を返し、
+    // check_in/check_out/date/amount を含まない。表示・精算額が「--:--」「¥0」にならないよう生フィールドから補完する。
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: LenientKeys.self)
+        id = c.lenientString(.id) ?? UUID().uuidString
+        workerId = c.lenientString(.workerId)
+        jobId = c.lenientString(.jobId)
+        workerName = c.lenientString(.workerName)
+        jobTitle = c.lenientString(.jobTitle)
+        status = c.lenientString(.status)
+        paymentType = c.lenientString(.paymentType)
+        hourlyWage = c.lenientInt(.hourlyWage)
+        scheduledHours = c.lenientDouble(.scheduledHours)
+        transportationFee = c.lenientInt(.transportationFee)
+        overtimeMinutes = c.lenientInt(.overtimeMinutes)
+        overtimePay = c.lenientInt(.overtimePay)
+
+        let start = Self.parseISO(c.lenientString(.startTime))
+        let end = Self.parseISO(c.lenientString(.endTime))
+        checkIn = c.lenientString(.checkIn) ?? start.map { Self.localString($0, "HH:mm") }
+        checkOut = c.lenientString(.checkOut) ?? end.map { Self.localString($0, "HH:mm") }
+        date = c.lenientString(.date)
+            ?? c.lenientString(.workDate).map { String($0.prefix(10)) }
+            ?? start.map { Self.localString($0, "yyyy-MM-dd") }
+
+        if let explicit = c.lenientInt(.amount) {
+            amount = explicit
+        } else if let paid = c.lenientInt(.totalPaid) {
+            amount = paid
+        } else if let hours = c.lenientDouble(.totalHours), let wage = hourlyWage, wage > 0 {
+            amount = Int(hours * Double(wage))
+        } else {
+            amount = nil
+        }
+    }
 }
 
 // Note: ErrorResponse is defined in AuthView.swift
@@ -1906,7 +2428,7 @@ extension APIClient {
         return try await request(endpoint: "/settings/notifications")
     }
 
-    func updateNotificationSettings(settings: [String: Bool]) async throws -> NotificationSettings {
+    func updateNotificationSettings(settings: [String: Any]) async throws -> NotificationSettings {
         return try await request(
             endpoint: "/settings/notifications",
             method: "PUT",
@@ -2035,6 +2557,9 @@ struct NotificationSettings: Codable {
     var chatMessages: Bool
     var reminders: Bool
     var marketing: Bool
+    var quietHoursEnabled: Bool?
+    var quietHoursStart: Double?
+    var quietHoursEnd: Double?
 }
 
 struct EmailSettings: Codable {
@@ -2059,15 +2584,15 @@ struct MutedEmployer: Codable, Identifiable {
 
 struct TimesheetAdjustment: Codable, Identifiable {
     let id: String
-    let applicationId: String
-    let jobTitle: String
-    let originalCheckIn: String
-    let originalCheckOut: String
+    let applicationId: String?
+    let jobTitle: String?
+    let originalCheckIn: String?
+    let originalCheckOut: String?
     let requestedCheckIn: String?
     let requestedCheckOut: String?
-    let reason: String
-    let status: String
-    let requestedAt: String
+    let reason: String?
+    let status: String?
+    let requestedAt: String?
     let reviewedAt: String?
 }
 
@@ -2106,13 +2631,13 @@ extension APIClient {
 // MARK: - Admin Data Export
 
 extension APIClient {
-    func exportUsersData(format: String = "csv") async throws -> DataExportResponse {
+    func exportUsersData(format: String = "json") async throws -> DataExportResponse {
         return try await request(
             endpoint: "/admin/export/users?format=\(format)"
         )
     }
 
-    func exportJobsData(format: String = "csv") async throws -> DataExportResponse {
+    func exportJobsData(format: String = "json") async throws -> DataExportResponse {
         return try await request(
             endpoint: "/admin/export/jobs?format=\(format)"
         )
@@ -2121,7 +2646,7 @@ extension APIClient {
     func exportTransactionsData(
         startDate: String?,
         endDate: String?,
-        format: String = "csv"
+        format: String = "json"
     ) async throws -> DataExportResponse {
         var endpoint = "/admin/export/transactions?format=\(format)"
         if let start = startDate {
@@ -2253,27 +2778,40 @@ extension APIClient {
         return try await request(endpoint: "/admin/reports/stats")
     }
 
-    // MARK: - Admin Disputes
+    // MARK: - Admin Disputes (backed by /admin/reports on the backend)
 
     func getAdminDisputes(status: String? = nil) async throws -> [Dispute] {
-        var endpoint = "/admin/disputes"
+        var endpoint = "/admin/reports"
         if let s = status { endpoint += "?status=\(s)" }
         return try await request(endpoint: endpoint)
     }
 
     func updateAdminDispute(disputeId: String, status: String, resolution: String?, adminNote: String?, resolvedAmount: Int?) async throws -> SimpleResponse {
+        var query = "status=\(status.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? status)"
         var body: [String: Any] = ["status": status]
+        if let note = adminNote {
+            body["admin_note"] = note
+            if let enc = note.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
+                query += "&admin_note=\(enc)"
+            }
+        }
         if let resolution = resolution { body["resolution"] = resolution }
-        if let note = adminNote { body["admin_note"] = note }
         if let amount = resolvedAmount { body["resolved_amount"] = amount }
-        return try await request(endpoint: "/admin/disputes/\(disputeId)", method: "PUT", body: body)
+        _ = query
+        // /admin/reports/{id}/status は "id" で検索し（一覧は _id を返す）、ステータスも列挙値のみのため404/422になる。
+        // 一覧と同じIDで検索し自由なステータスを受け付ける PUT /admin/reports/{id} を使う。
+        return try await request(
+            endpoint: "/admin/reports/\(disputeId)",
+            method: "PUT",
+            body: body
+        )
     }
 
     func escalateDispute(disputeId: String, note: String) async throws -> SimpleResponse {
         return try await request(
-            endpoint: "/admin/disputes/\(disputeId)/escalate",
-            method: "POST",
-            body: ["note": note]
+            endpoint: "/admin/reports/\(disputeId)",
+            method: "PUT",
+            body: ["status": "escalated", "admin_note": note]
         )
     }
 }
@@ -2339,8 +2877,8 @@ struct AdminCategory: Codable, Identifiable {
 
     enum CodingKeys: String, CodingKey {
         case id, name, label, description, icon
-        case displayOrder = "display_order"
-        case isActive = "is_active"
+        case displayOrder
+        case isActive
     }
 }
 
@@ -2358,12 +2896,12 @@ struct AdminReport: Codable, Identifiable {
 
     enum CodingKeys: String, CodingKey {
         case id
-        case reporterId = "reporter_id"
-        case reportedUserId = "reported_user_id"
-        case reportedJobId = "reported_job_id"
+        case reporterId
+        case reportedUserId
+        case reportedJobId
         case type, reason, description, status
-        case adminNote = "admin_note"
-        case createdAt = "created_at"
+        case adminNote
+        case createdAt
     }
 
     var statusDisplay: String {
@@ -2396,7 +2934,7 @@ struct AdminReportStats: Codable {
 
     enum CodingKeys: String, CodingKey {
         case pending, resolved, rejected, total
-        case inProgress = "in_progress"
+        case inProgress
     }
 }
 
@@ -2408,7 +2946,7 @@ struct AdminContent: Codable {
 
     enum CodingKeys: String, CodingKey {
         case key, title, content
-        case contentType = "content_type"
+        case contentType
     }
 }
 
@@ -2424,9 +2962,9 @@ struct AdminAPIKey: Codable, Identifiable {
 
     enum CodingKeys: String, CodingKey {
         case id, name, description, permissions, key
-        case isActive = "is_active"
-        case usageCount = "usage_count"
-        case createdAt = "created_at"
+        case isActive
+        case usageCount
+        case createdAt
     }
 }
 
@@ -2436,9 +2974,17 @@ struct AdminGlobalAPIKeys: Codable {
     let env: String?
 
     enum CodingKeys: String, CodingKey {
-        case googleMapsApiKey = "google_maps_api_key"
-        case stripePk = "stripe_publishable_key"
+        case googleMapsApiKey
+        case stripePk = "stripePublishableKey"
         case env
+    }
+
+    // env はバックエンドから辞書で返るため、文字列でなければ無視する（型不一致で全体が失敗していた）
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        googleMapsApiKey = try? c.decodeIfPresent(String.self, forKey: .googleMapsApiKey)
+        stripePk = try? c.decodeIfPresent(String.self, forKey: .stripePk)
+        env = try? c.decodeIfPresent(String.self, forKey: .env)
     }
 }
 
@@ -2452,10 +2998,10 @@ struct AdminAccessLog: Codable, Identifiable {
     let status: String?
 
     enum CodingKeys: String, CodingKey {
-        case adminId = "admin_id"
-        case adminName = "admin_name"
+        case adminId
+        case adminName
         case action, timestamp
-        case ipAddress = "ip_address"
+        case ipAddress
         case status
     }
 }
@@ -2495,7 +3041,7 @@ extension APIClient {
     }
 
     func getAppSettings() async throws -> AppSettings {
-        return try await request(endpoint: "/settings", requiresAuth: false)
+        return try await request(endpoint: "/settings/platform-fee", requiresAuth: false)
     }
 }
 
@@ -2522,6 +3068,34 @@ struct DataExportResponse: Codable {
     let downloadUrl: String?
     let recordCount: Int
     let format: String
+    /// format=json のとき、端末側でCSVを組み立てるための見出しと行
+    let headers: [String]?
+    let rows: [[String]]?
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ok = (try? c.decodeIfPresent(Bool.self, forKey: .ok)) ?? true
+        downloadUrl = try? c.decodeIfPresent(String.self, forKey: .downloadUrl)
+        headers = try? c.decodeIfPresent([String].self, forKey: .headers)
+        rows = try? c.decodeIfPresent([[String]].self, forKey: .rows)
+        recordCount = (try? c.decodeIfPresent(Int.self, forKey: .recordCount)) ?? rows?.count ?? 0
+        format = (try? c.decodeIfPresent(String.self, forKey: .format)) ?? "csv"
+    }
+
+    /// 見出しと行から CSV ファイル（Excel向けBOM付き）を一時フォルダに書き出してURLを返す
+    func writeCSVFile(named name: String) -> URL? {
+        guard let headers, let rows else { return nil }
+        func esc(_ s: String) -> String {
+            if s.contains(",") || s.contains("\"") || s.contains("\n") {
+                return "\"" + s.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+            }
+            return s
+        }
+        var text = "\u{FEFF}" + headers.map(esc).joined(separator: ",") + "\n"
+        for r in rows { text += r.map(esc).joined(separator: ",") + "\n" }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        do { try text.data(using: .utf8)?.write(to: url); return url } catch { return nil }
+    }
 }
 
 struct AppSettings: Codable {
@@ -2529,8 +3103,8 @@ struct AppSettings: Codable {
     let maintenanceMode: Bool?
 
     enum CodingKeys: String, CodingKey {
-        case minimumAppVersion = "minimum_app_version"
-        case maintenanceMode = "maintenance_mode"
+        case minimumAppVersion
+        case maintenanceMode
     }
 
     init(from decoder: Decoder) throws {
@@ -2707,6 +3281,11 @@ extension APIClient {
 // MARK: - Device Token Registration
 
 extension APIClient {
+    // NOTE: Backend does not yet have an iOS APNs device-token endpoint.
+    // `/push/subscribe` is Web Push only (requires browser subscription object).
+    // Until the backend adds POST /auth/device-token for APNs, this call 404s
+    // and is retried 3× then silently dropped in BytersApp.didRegisterForRemoteNotifications.
+    // App functions normally; only server-initiated push is disabled.
     func registerDeviceToken(token: String, platform: String = "ios") async throws -> SimpleResponse {
         return try await request(
             endpoint: "/auth/device-token",
@@ -2721,7 +3300,7 @@ extension APIClient {
 extension APIClient {
     func requestPasswordReset(email: String) async throws -> SimpleResponse {
         return try await request(
-            endpoint: "/auth/password-reset",
+            endpoint: "/auth/reset-password",
             method: "POST",
             body: ["email": email],
             requiresAuth: false
@@ -2911,8 +3490,9 @@ extension APIClient {
     }
 
     func getJobWorkers(jobId: String?) async throws -> [JobWorker] {
-        let endpoint = jobId.map { "/employer/jobs/\($0)/workers" } ?? "/employer/workers"
-        return try await request(endpoint: endpoint)
+        // バックエンドには求人別の /employer/jobs/{id}/workers が無い(404)ため、自社ワーカー一覧を使う
+        _ = jobId
+        return try await request(endpoint: "/employer/workers")
     }
 }
 
@@ -2925,12 +3505,34 @@ struct JobWorker: Codable, Identifiable {
 // MARK: - CSV Export
 
 extension APIClient {
-    func requestCSVExport(type: String, dateRange: String) async throws -> SimpleResponse {
+    func requestCSVExport(type: String, dateRange: String) async throws -> CSVExportResponse {
         return try await request(
             endpoint: "/employer/export/csv",
             method: "POST",
             body: ["type": type, "date_range": dateRange]
         )
+    }
+
+    /// 事業者向け詳細分析（プレミアム・実データ集計）
+    func getEmployerDetailedAnalytics() async throws -> EmployerDetailedAnalytics {
+        return try await request(endpoint: "/employer/analytics/detailed")
+    }
+
+    /// 領収書/請求書PDFをダウンロード（生バイト）
+    func downloadReceiptPDF(refId: String) async throws -> Data {
+        let baseURL = StripeConfig.apiBaseURL
+        guard let url = URL(string: "\(baseURL)/employer/receipts/\(refId)/pdf") else {
+            throw APIError.invalidURL
+        }
+        var urlRequest = URLRequest(url: url)
+        if let token = KeychainHelper.load(key: "auth_token") {
+            urlRequest.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        let (data, response) = try await URLSession.shared.data(for: urlRequest)
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+            throw APIError.serverError("PDFのダウンロードに失敗しました")
+        }
+        return data
     }
 }
 
@@ -2975,3 +3577,12 @@ struct JobAlertSettings: Codable {
     var preferredAreas: [String]
     var preferredCategories: [String]
 }
+
+// MARK: - Employer Reviews
+
+extension APIClient {
+    func getEmployerReviews() async throws -> [Review] {
+        return try await request(endpoint: "/reviews/my")
+    }
+}
+

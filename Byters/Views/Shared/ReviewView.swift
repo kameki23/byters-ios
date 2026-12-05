@@ -281,6 +281,7 @@ struct ReviewSubmitView: View {
             _ = try await api.submitReview(
                 jobId: pendingReview.jobId,
                 revieweeId: pendingReview.revieweeId,
+                revieweeType: pendingReview.revieweeType ?? "employer",
                 rating: rating,
                 comment: fullComment.isEmpty ? nil : fullComment
             )
@@ -744,7 +745,7 @@ struct ReviewListView: View {
                 }
             }
         }
-        .navigationTitle(userName != nil ? "\(userName!)のレビュー" : "レビュー一覧")
+        .navigationTitle(userName.map { "\($0)のレビュー" } ?? "レビュー一覧")
         .task {
             await loadReviews()
         }

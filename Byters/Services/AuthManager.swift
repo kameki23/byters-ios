@@ -42,40 +42,37 @@ class AuthManager: ObservableObject {
     }
 
     init() {
+        // init()では最低限のUserDefaults読み取りのみ（Keychain/Network/Cacheは触らない）
         isSocialLogin = UserDefaults.standard.bool(forKey: "is_social_login")
-        // Restore active user type from persistence
         if let saved = UserDefaults.standard.string(forKey: "active_user_type") {
             activeUserType = UserType(rawValue: saved)
         }
-        migrateTokenFromUserDefaults()
 
-        // トークンがあればキャッシュからすぐにログイン状態にする
-        if KeychainHelper.load(key: "auth_token") != nil {
-            if let cachedUser = Self.loadCachedUser() {
-                self.currentUser = cachedUser
-                self.isAuthenticated = true
-                self.isLoading = false
-                // バックグラウンドで最新のユーザー情報を取得
-                Task { @MainActor in
+        // 重い初期化はTask経由で遅延実行（init完了後に非同期で開始）
+        Task { @MainActor [weak self] in
+            guard let self = self else { return }
+            self.migrateTokenFromUserDefaults()
+
+            if KeychainHelper.load(key: "auth_token") != nil {
+                if let cachedUser = Self.loadCachedUser() {
+                    self.currentUser = cachedUser
+                    self.isAuthenticated = true
+                    self.isLoading = false
                     await self.refreshUserInBackground()
-                }
-            } else {
-                // キャッシュがない場合はAPIから取得（初回のみ）
-                Task { @MainActor in
+                } else {
                     async let auth: Void = self.checkAuthStatus()
                     async let timeout: Void = Self.splashTimeout(manager: self)
                     _ = await (auth, timeout)
                 }
+            } else {
+                self.isLoading = false
             }
-        } else {
-            // トークンなし → すぐにログイン画面を表示
-            isLoading = false
         }
     }
 
     private static func splashTimeout(manager: AuthManager) async {
-        // 500msでタイムアウト → スプラッシュを即座に解除してUIを表示
-        try? await Task.sleep(nanoseconds: 500_000_000)
+        // 200msでタイムアウト → スプラッシュを即座に解除してUIを表示
+        try? await Task.sleep(nanoseconds: 200_000_000)
         if manager.isLoading {
             manager.isLoading = false
         }
@@ -112,9 +109,9 @@ class AuthManager: ObservableObject {
             self.isAuthenticated = true
             // Cache user for instant restore on next launch
             Self.cacheUser(user)
-            UserDefaults.standard.set(user.userType, forKey: "cached_user_type")
+            if let ut = user.userType { UserDefaults.standard.set(ut, forKey: "cached_user_type") }
             // If no active user type set yet, use backend's type
-            if activeUserType == nil, let backendType = UserType(rawValue: user.userType) {
+            if activeUserType == nil, let ut = user.userType, let backendType = UserType(rawValue: ut) {
                 setActiveUserType(backendType)
             }
             markLoginSuccess()
@@ -140,8 +137,8 @@ class AuthManager: ObservableObject {
             let user = try await api.getCurrentUser()
             self.currentUser = user
             Self.cacheUser(user)
-            UserDefaults.standard.set(user.userType, forKey: "cached_user_type")
-            if activeUserType == nil, let backendType = UserType(rawValue: user.userType) {
+            if let ut = user.userType { UserDefaults.standard.set(ut, forKey: "cached_user_type") }
+            if activeUserType == nil, let ut = user.userType, let backendType = UserType(rawValue: ut) {
                 setActiveUserType(backendType)
             }
             markLoginSuccess()
@@ -191,14 +188,20 @@ class AuthManager: ObservableObject {
 
         do {
             let response = try await api.login(email: email, password: password)
-            KeychainHelper.save(key: "auth_token", value: response.accessToken)
+            guard let token = response.resolvedToken, !token.isEmpty else {
+                self.error = "認証トークンが取得できませんでした"
+                return false
+            }
+            KeychainHelper.save(key: "auth_token", value: token)
             APIClient.shared.invalidateTokenCache()
-            if let type = UserType(rawValue: response.user.userType) {
+            if let userType = response.user?.userType, let type = UserType(rawValue: userType) {
                 setActiveUserType(type)
             }
-            self.currentUser = response.user
+            if let user = response.user {
+                self.currentUser = user
+                Self.cacheUser(user)
+            }
             self.isAuthenticated = true
-            Self.cacheUser(response.user)
             markLoginSuccess()
             return true
         } catch let apiError as APIError {
@@ -265,6 +268,27 @@ class AuthManager: ObservableObject {
     /// Mark that a login just succeeded (grace period protection)
     func markLoginSuccess() {
         lastLoginTime = Date()
+    }
+
+    /// トークン期限切れ時にバックグラウンドで再認証を試みる
+    /// /auth/me で現在のトークンが有効か確認し、有効なら続行
+    private var isRefreshing = false
+    func attemptTokenRefresh() async -> Bool {
+        guard !isRefreshing else { return false }
+        isRefreshing = true
+        defer { isRefreshing = false }
+
+        do {
+            // まず現在のトークンで /auth/me を呼んでみる
+            let user = try await api.getCurrentUser()
+            self.currentUser = user
+            Self.cacheUser(user)
+            markLoginSuccess()
+            return true
+        } catch {
+            // トークンが本当に無効な場合、セッション切れとする
+            return false
+        }
     }
 
     /// Called when API returns 401 - verify token before logging out

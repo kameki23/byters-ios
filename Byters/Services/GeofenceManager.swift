@@ -20,6 +20,9 @@ class GeofenceManager: NSObject, ObservableObject {
     @Published var currentLocation: CLLocation?
     @Published var isWithinWorkArea: Bool = false
     @Published var distanceToWorkLocation: Double?
+    @Published var authorizationStatus: CLAuthorizationStatus = .notDetermined
+    @Published var isGPSAccuracyPoor: Bool = false
+    @Published var horizontalAccuracy: Double?
 
     private let locationManager = CLLocationManager()
     private var monitoredCoordinate: CLLocationCoordinate2D?
@@ -29,9 +32,9 @@ class GeofenceManager: NSObject, ObservableObject {
         super.init()
         locationManager.delegate = self
         locationManager.desiredAccuracy = kCLLocationAccuracyBest
-        locationManager.allowsBackgroundLocationUpdates = true
+        // Background location updates are enabled only when monitoring starts
+        // (requires UIBackgroundModes -> location in Info.plist)
         locationManager.pausesLocationUpdatesAutomatically = false
-        locationManager.showsBackgroundLocationIndicator = true
     }
 
     // MARK: - Public Methods
@@ -43,12 +46,8 @@ class GeofenceManager: NSObject, ObservableObject {
         let status = locationManager.authorizationStatus
         switch status {
         case .notDetermined:
-            locationManager.requestAlwaysAuthorization()
-        case .authorizedWhenInUse:
-            locationManager.requestAlwaysAuthorization()
-            locationManager.startUpdatingLocation()
-            registerGeofenceRegion()
-        case .authorizedAlways:
+            locationManager.requestWhenInUseAuthorization()
+        case .authorizedWhenInUse, .authorizedAlways:
             locationManager.startUpdatingLocation()
             registerGeofenceRegion()
         default:
@@ -86,6 +85,43 @@ class GeofenceManager: NSObject, ObservableObject {
         } else {
             return .outOfRange(distance: distance)
         }
+    }
+
+    /// 勤務地までの距離を表示用テキストで返す
+    var distanceDisplayText: String? {
+        guard let distance = distanceToWorkLocation else { return nil }
+        if distance < 1000 {
+            return "勤務地まで\(Int(distance))m"
+        } else {
+            return String(format: "勤務地まで%.1fkm", distance / 1000)
+        }
+    }
+
+    /// GPS精度の警告メッセージ
+    var accuracyWarning: String? {
+        guard isGPSAccuracyPoor else { return nil }
+        return "GPS精度が低いです。Wi-Fiをオンにすると改善される場合があります"
+    }
+
+    /// 位置権限の状態に応じたメッセージ
+    var permissionMessage: String? {
+        switch authorizationStatus {
+        case .denied, .restricted:
+            return "位置情報の使用が許可されていません。設定アプリから許可してください"
+        case .notDetermined:
+            return "出退勤の記録には位置情報の許可が必要です"
+        default:
+            return nil
+        }
+    }
+
+    /// 「使用中のみ」→「常に許可」への誘導が必要か
+    var needsAlwaysPermissionUpgrade: Bool {
+        authorizationStatus == .authorizedWhenInUse
+    }
+
+    func requestWhenInUsePermission() {
+        locationManager.requestWhenInUseAuthorization()
     }
 
     // MARK: - Private Methods
@@ -136,19 +172,24 @@ extension GeofenceManager: CLLocationManagerDelegate {
         guard let location = locations.last else { return }
         Task { @MainActor in
             currentLocation = location
+            horizontalAccuracy = location.horizontalAccuracy
+            isGPSAccuracyPoor = location.horizontalAccuracy > 100
             updateDistanceAndStatus()
         }
     }
 
     nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         Task { @MainActor in
-            let status = manager.authorizationStatus
-            switch status {
+            authorizationStatus = manager.authorizationStatus
+            switch authorizationStatus {
             case .authorizedWhenInUse, .authorizedAlways:
                 if monitoredCoordinate != nil {
                     locationManager.startUpdatingLocation()
                     registerGeofenceRegion()
                 }
+            case .denied, .restricted:
+                isWithinWorkArea = false
+                distanceToWorkLocation = nil
             default:
                 break
             }

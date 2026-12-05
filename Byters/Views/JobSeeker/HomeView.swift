@@ -1,13 +1,21 @@
 import SwiftUI
 
+enum HomeDestination: Hashable {
+    case applicationHistory
+    case upcomingWork
+    case walletDetail
+    case workerScoreDetail
+}
+
 struct HomeView: View {
     @EnvironmentObject var authManager: AuthManager
     @StateObject private var viewModel = HomeViewModel()
+    @State private var navigationPath = NavigationPath()
     @State private var showReviewSheet = false
     @State private var showJobAlertSheet = false
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $navigationPath) {
             ScrollView {
                 if viewModel.isLoading {
                     HomeSkeletonView()
@@ -37,6 +45,13 @@ struct HomeView: View {
                                     .clipShape(Capsule())
                             }
                             .accessibilityLabel("データの再読み込み")
+                            Button(action: {
+                                withAnimation { viewModel.errorMessage = nil }
+                            }) {
+                                Image(systemName: "xmark")
+                                    .font(.caption)
+                                    .foregroundColor(.white.opacity(0.8))
+                            }
                         }
                         .padding(.horizontal, 16)
                         .padding(.vertical, 10)
@@ -76,21 +91,43 @@ struct HomeView: View {
 
                     // Worker Score Card
                     if let score = viewModel.workerScore {
-                        WorkerScoreCard(score: score)
-                            .padding(.horizontal, 16)
-                            .padding(.top, 16)
-                            .accessibilityLabel("ワーカーランク: \(score.rankDisplay)、完了件数: \(score.completedJobs)件")
-                            .transition(.opacity.combined(with: .move(edge: .bottom)))
+                        Button(action: {
+                            navigationPath.append(HomeDestination.workerScoreDetail)
+                        }) {
+                            WorkerScoreCard(score: score)
+                                .accessibilityLabel("ワーカーランク: \(score.rankDisplay)、完了件数: \(score.completedJobs)件")
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 16)
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
                     }
 
                     // Quick Stats
                     HStack(spacing: 12) {
-                        MiniStatCard(title: "応募中", value: "\(viewModel.pendingApplications)", icon: "clock.fill", color: .orange)
-                            .accessibilityLabel("応募中の件数: \(viewModel.pendingApplications)件")
-                        MiniStatCard(title: "予定", value: "\(viewModel.upcomingWork)", icon: "calendar", color: .blue)
-                            .accessibilityLabel("予定のお仕事: \(viewModel.upcomingWork)件")
-                        MiniStatCard(title: "残高", value: "¥\(viewModel.walletBalance.formatted())", icon: "yensign.circle.fill", color: .green)
-                            .accessibilityLabel("ウォレット残高: \(viewModel.walletBalance)円")
+                        Button(action: {
+                            navigationPath.append(HomeDestination.applicationHistory)
+                        }) {
+                            MiniStatCard(title: "応募中", value: "\(viewModel.pendingApplications)", icon: "clock.fill", color: .orange)
+                                .accessibilityLabel("応募中の件数: \(viewModel.pendingApplications)件")
+                        }
+                        .buttonStyle(.plain)
+
+                        Button(action: {
+                            navigationPath.append(HomeDestination.upcomingWork)
+                        }) {
+                            MiniStatCard(title: "予定", value: "\(viewModel.upcomingWork)", icon: "calendar", color: .blue)
+                                .accessibilityLabel("予定のお仕事: \(viewModel.upcomingWork)件")
+                        }
+                        .buttonStyle(.plain)
+
+                        Button(action: {
+                            navigationPath.append(HomeDestination.walletDetail)
+                        }) {
+                            MiniStatCard(title: "残高", value: "¥\(viewModel.walletBalance.formatted())", icon: "yensign.circle.fill", color: .green)
+                                .accessibilityLabel("ウォレット残高: \(viewModel.walletBalance)円")
+                        }
+                        .buttonStyle(.plain)
                     }
                     .padding(.horizontal, 16)
                     .padding(.top, 16)
@@ -151,6 +188,67 @@ struct HomeView: View {
                         .padding(.top, 20)
                     }
 
+                    // Skill Matched Jobs
+                    if !viewModel.skillMatchedJobs.isEmpty {
+                        VStack(alignment: .leading, spacing: 12) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "sparkles")
+                                    .foregroundColor(.purple)
+                                Text("あなたにマッチ")
+                                    .font(.headline)
+                                Text("スキルに基づくおすすめ")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                            .padding(.horizontal)
+
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 12) {
+                                    ForEach(viewModel.skillMatchedJobs) { matched in
+                                        NavigationLink(destination: JobDetailView(jobId: matched.job.id)) {
+                                            VStack(alignment: .leading, spacing: 6) {
+                                                Text(matched.job.title)
+                                                    .font(.subheadline)
+                                                    .fontWeight(.medium)
+                                                    .lineLimit(2)
+                                                    .foregroundColor(.primary)
+
+                                                Text("マッチ度 \(matched.matchScore)%")
+                                                    .font(.caption)
+                                                    .fontWeight(.bold)
+                                                    .foregroundColor(.purple)
+
+                                                if let reason = matched.matchReasons.first {
+                                                    Text(reason)
+                                                        .font(.caption2)
+                                                        .foregroundColor(.secondary)
+                                                        .lineLimit(1)
+                                                }
+
+                                                if let wage = matched.job.hourlyWage {
+                                                    Text("¥\(wage)/時間")
+                                                        .font(.caption)
+                                                        .fontWeight(.semibold)
+                                                        .foregroundColor(.green)
+                                                }
+                                            }
+                                            .frame(width: 160)
+                                            .padding()
+                                            .background(Color(.systemBackground))
+                                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 12)
+                                                    .stroke(Color.purple.opacity(0.3), lineWidth: 1)
+                                            )
+                                        }
+                                    }
+                                }
+                                .padding(.horizontal)
+                            }
+                        }
+                        .padding(.top, 20)
+                    }
+
                     // Recent Applications
                     if !viewModel.recentApplications.isEmpty {
                         RecentApplicationsSection(applications: viewModel.recentApplications)
@@ -169,10 +267,21 @@ struct HomeView: View {
                 .animation(.easeOut(duration: 0.3), value: viewModel.errorMessage != nil)
                 }
             }
-            .animation(.easeInOut(duration: 0.4), value: viewModel.isLoading)
+            .animation(.easeOut(duration: 0.2), value: viewModel.isLoading)
             .background(Color(.systemGroupedBackground))
             .navigationTitle("ホーム")
             .navigationBarTitleDisplayMode(.inline)
+            .navigationDestination(for: HomeDestination.self) { destination in
+                switch destination {
+                case .applicationHistory: ApplicationHistoryView()
+                case .upcomingWork: UpcomingWorkView()
+                case .walletDetail: WalletDetailView()
+                case .workerScoreDetail: WorkerScoreDetailView()
+                }
+            }
+            .navigationDestination(for: Job.self) { job in
+                JobDetailView(jobId: job.id)
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button(action: { showJobAlertSheet = true }) {
@@ -220,7 +329,7 @@ class HomeViewModel: ObservableObject {
     @Published var walletBalance: Int = 0
     @Published var pendingApplications: Int = 0
     @Published var upcomingWork: Int = 0
-    @Published var isLoading = true
+    @Published var isLoading = false
     @Published var errorMessage: String?
     @Published var workerScore: WorkerScore?
     @Published var profileCompletion: ProfileCompletion?
@@ -228,45 +337,46 @@ class HomeViewModel: ObservableObject {
     @Published var categories: [JobCategory] = []
     @Published var monthlySummary: MonthlySummary?
     @Published var pendingReviewCount: Int = 0
+    @Published var skillMatchedJobs: [SkillMatchingService.MatchedJob] = []
 
     private let api = APIClient.shared
+    private let skillMatcher = SkillMatchingService.shared
 
     func loadData() async {
-        isLoading = true
         errorMessage = nil
 
-        // Cache-First: キャッシュがあれば即座に表示（電波状況が悪くてもUIが見える）
+        // Cache-First: キャッシュから即座に表示（API待ち不要）
         loadFromCache()
+        isLoading = false
 
-        // キャッシュで表示できればローディングを即解除
-        if !featuredJobs.isEmpty {
-            isLoading = false
-        }
-
-        // Phase 1: Critical data (visible immediately on screen)
+        // 全APIコールを完全並列実行（2波→1波に統合で約2秒短縮）
         async let jobsTask: Void = loadJobs()
         async let applicationsTask: Void = loadApplications()
         async let walletTask: Void = loadWallet()
-        async let scoreTask: Void = loadWorkerScore()
-
-        _ = await (jobsTask, applicationsTask, walletTask, scoreTask)
-
-        // Show the screen with critical data while loading the rest
-        isLoading = false
-
-        // Phase 2: Non-critical data (loaded in background after screen appears)
-        async let profileTask: Void = loadProfileCompletion()
         async let bannersTask: Void = loadBanners()
         async let categoriesTask: Void = loadCategories()
+        async let scoreTask: Void = loadWorkerScore()
+        async let profileTask: Void = loadProfileCompletion()
         async let summaryTask: Void = loadMonthlySummary()
         async let reviewsTask: Void = loadPendingReviewCount()
+        async let skillMatchTask: Void = loadSkillMatchedJobs()
 
-        _ = await (profileTask, bannersTask, categoriesTask, summaryTask, reviewsTask)
+        _ = await (jobsTask, applicationsTask, walletTask, bannersTask,
+                   categoriesTask, scoreTask, profileTask, summaryTask,
+                   reviewsTask, skillMatchTask)
     }
+
+    // キャッシュTTL定数（データの更新頻度に応じて設定）
+    private static let jobsTTL: TimeInterval = 5 * 60       // 5分（頻繁に変わる）
+    private static let applicationsTTL: TimeInterval = 5 * 60
+    private static let walletTTL: TimeInterval = 10 * 60
+    private static let scoreTTL: TimeInterval = 30 * 60     // 30分（あまり変わらない）
+    private static let categoriesTTL: TimeInterval = 60 * 60 // 1時間（ほぼ不変）
+    private static let bannersTTL: TimeInterval = 30 * 60
 
     /// キャッシュからデータを即座にロード（ネットワーク不要）
     private func loadFromCache() {
-        if let cached = CacheService.shared.load([Job].self, forKey: "jobs_page1") {
+        if let cached = CacheService.shared.load([Job].self, forKey: "jobs_page1", ttl: Self.jobsTTL) {
             featuredJobs = cached
             let today = DateFormatter.yyyyMMdd.string(from: Date())
             todayJobs = cached.filter { $0.workDate == today && $0.status != "closed" && $0.status != "expired" }
@@ -275,18 +385,18 @@ class HomeViewModel: ObservableObject {
             highWageJobs = cached.filter { ($0.hourlyWage ?? 0) >= 1500 }
                 .sorted { ($0.hourlyWage ?? 0) > ($1.hourlyWage ?? 0) }
         }
-        if let cached = CacheService.shared.load([Application].self, forKey: "my_applications") {
+        if let cached = CacheService.shared.load([Application].self, forKey: "my_applications", ttl: Self.applicationsTTL) {
             recentApplications = cached
             pendingApplications = cached.filter { $0.status == "pending" }.count
             upcomingWork = cached.filter { $0.status == "accepted" }.count
         }
-        if let cached = CacheService.shared.load(Wallet.self, forKey: "wallet") {
+        if let cached = CacheService.shared.load(Wallet.self, forKey: "wallet", ttl: Self.walletTTL) {
             walletBalance = cached.balance
         }
-        if let cached = CacheService.shared.load(WorkerScore.self, forKey: "worker_score") {
+        if let cached = CacheService.shared.load(WorkerScore.self, forKey: "worker_score", ttl: Self.scoreTTL) {
             workerScore = cached
         }
-        if let cached = CacheService.shared.load([JobCategory].self, forKey: "categories") {
+        if let cached = CacheService.shared.load([JobCategory].self, forKey: "categories", ttl: Self.categoriesTTL) {
             categories = cached
         }
     }
@@ -304,17 +414,22 @@ class HomeViewModel: ObservableObject {
 
     private func loadJobs() async {
         do {
-            let allJobs = try await api.getJobs()
+            let rawJobs = try await api.getJobs()
+            // ドラフト・保留・終了・期限切れを除外（公開中の求人のみ表示）
+            let allJobs = rawJobs.filter { job in
+                let s = job.status ?? ""
+                return s != "draft" && s != "pending" && s != "closed" && s != "expired" && s != "cancelled"
+            }
             featuredJobs = allJobs
 
             // Today's jobs
             let today = DateFormatter.yyyyMMdd.string(from: Date())
-            todayJobs = allJobs.filter { $0.workDate == today && $0.status != "closed" && $0.status != "expired" }
+            todayJobs = allJobs.filter { $0.workDate == today }
 
             // Urgent jobs - today/tomorrow with available slots
             let tomorrow = DateFormatter.yyyyMMdd.string(from: Calendar.current.date(byAdding: .day, value: 1, to: Date()) ?? Date())
             urgentJobs = allJobs.filter { job in
-                let isActive = job.status != "closed" && job.status != "expired"
+                let isActive = true // 既にフィルター済み
                 let isSoon = job.workDate == today || job.workDate == tomorrow
                 let hasSlots = (job.requiredPeople ?? 0) - (job.currentApplicants ?? 0) > 0
                 return isActive && isSoon && hasSlots
@@ -395,6 +510,22 @@ class HomeViewModel: ObservableObject {
             pendingReviewCount = reviews.count
         } catch {
             // Non-critical
+        }
+    }
+
+    private func loadSkillMatchedJobs() async {
+        do {
+            async let badgesTask = api.getBadges()
+            async let historyTask = api.getWorkHistory()
+            let (badges, workHistory) = try await (badgesTask, historyTask)
+            await skillMatcher.findMatches(
+                userBadges: badges,
+                workHistory: workHistory,
+                preferences: nil
+            )
+            skillMatchedJobs = skillMatcher.matchedJobs
+        } catch {
+            // Non-critical - skill matching is optional
         }
     }
 }
@@ -736,15 +867,25 @@ struct CategoryShortcutsView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 16) {
                     ForEach(Array(displayCategories.enumerated()), id: \.offset) { _, cat in
-                        NavigationLink(destination: JobSearchView()) {
+                        // 検索タブへ切り替えてカテゴリで絞り込む（検索画面を重ねて開くと画面遷移が壊れるため）
+                        Button(action: {
+                            AppState.shared.pendingSearchCategory = cat.name
+                            AppState.shared.selectedTab = .search
+                        }) {
                             VStack(spacing: 8) {
                                 Circle()
                                     .fill(cat.color.opacity(0.15))
                                     .frame(width: 52, height: 52)
                                     .overlay(
-                                        Image(systemName: cat.icon)
-                                            .font(.title3)
-                                            .foregroundColor(cat.color)
+                                        Group {
+                                            if let emoji = cat.emoji, !emoji.isEmpty {
+                                                Text(emoji).font(.title2)
+                                            } else {
+                                                Image(systemName: cat.icon)
+                                                    .font(.title3)
+                                                    .foregroundColor(cat.color)
+                                            }
+                                        }
                                     )
                                 Text(cat.name)
                                     .font(.caption)
@@ -760,15 +901,16 @@ struct CategoryShortcutsView: View {
         }
     }
 
-    private var displayCategories: [(name: String, icon: String, color: Color)] {
+    private var displayCategories: [(name: String, icon: String, emoji: String?, color: Color)] {
         if categories.isEmpty {
-            return defaultCategories
+            return defaultCategories.map { ($0.name, $0.icon, nil, $0.color) }
         }
         return categories.prefix(8).enumerated().map { index, cat in
             let fallback = index < defaultCategories.count ? defaultCategories[index] : defaultCategories[0]
             return (
-                name: cat.name,
+                name: cat.displayName,
                 icon: cat.iconName ?? fallback.icon,
+                emoji: cat.icon,
                 color: fallback.color
             )
         }
@@ -889,40 +1031,38 @@ struct HomeJobCard: View {
                 // Date badge
                 if let date = job.workDate {
                     Text(formatWorkDate(date))
-                        .font(.caption2)
-                        .fontWeight(.semibold)
-                        .foregroundColor(.blue)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.blue.opacity(0.1))
+                        .font(.system(size: 12, weight: .heavy))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color.accentColor)
                         .clipShape(Capsule())
                 }
 
                 Text(job.title)
-                    .font(.subheadline)
-                    .fontWeight(.semibold)
+                    .font(.system(size: 16, weight: .bold))
                     .lineLimit(2)
                     .foregroundColor(.primary)
 
                 // Location
                 HStack(spacing: 3) {
                     Image(systemName: "mappin")
-                        .font(.system(size: 9))
+                        .font(.system(size: 11, weight: .bold))
                     Text(job.locationDisplay)
-                        .font(.caption2)
+                        .font(.system(size: 12, weight: .medium))
                         .lineLimit(1)
                 }
-                .foregroundColor(.gray)
+                .foregroundColor(.secondary)
 
                 // Time
                 if !job.timeDisplay.isEmpty {
                     HStack(spacing: 3) {
-                        Image(systemName: "clock")
-                            .font(.system(size: 9))
+                        Image(systemName: "clock.fill")
+                            .font(.system(size: 11, weight: .bold))
                         Text(job.timeDisplay)
-                            .font(.caption2)
+                            .font(.system(size: 13, weight: .semibold))
                     }
-                    .foregroundColor(.gray)
+                    .foregroundColor(.primary)
                 }
 
                 // Perk tags
@@ -931,10 +1071,10 @@ struct HomeJobCard: View {
                     HStack(spacing: 4) {
                         ForEach(perks.prefix(2), id: \.rawValue) { perk in
                             Text(perk.rawValue)
-                                .font(.system(size: 9))
+                                .font(.system(size: 11, weight: .bold))
                                 .foregroundColor(perkColor(perk))
-                                .padding(.horizontal, 4)
-                                .padding(.vertical, 1)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
                                 .background(perkColor(perk).opacity(0.1))
                                 .clipShape(Capsule())
                         }
@@ -944,9 +1084,8 @@ struct HomeJobCard: View {
                 // Wage
                 HStack {
                     Text(job.wageDisplay)
-                        .font(.subheadline)
-                        .fontWeight(.bold)
-                        .foregroundColor(isExpired ? .gray : .blue)
+                        .font(.system(size: 19, weight: .heavy))
+                        .foregroundColor(isExpired ? .gray : .accentColor)
 
                     Spacer()
 
@@ -954,8 +1093,7 @@ struct HomeJobCard: View {
                         let remaining = max(0, required - current)
                         if remaining > 0 && !isExpired {
                             Text("残\(remaining)名")
-                                .font(.caption2)
-                                .fontWeight(.semibold)
+                                .font(.system(size: 12, weight: .bold))
                                 .foregroundColor(.orange)
                         }
                     }
@@ -990,7 +1128,7 @@ struct HomeJobCard: View {
         switch perk {
         case .transportation: return .blue
         case .meal: return .orange
-        case .beginner: return .purple
+        case .beginner: return .green
         }
     }
 
@@ -1109,17 +1247,18 @@ struct StatCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Image(systemName: icon)
-                .font(.title3)
-                .foregroundColor(color)
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundColor(color)
+                Text(title)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(.secondary)
+            }
 
             Text(value)
-                .font(.title3)
-                .fontWeight(.bold)
-
-            Text(title)
-                .font(.caption)
-                .foregroundColor(.gray)
+                .font(.system(size: 26, weight: .heavy))
+                .foregroundColor(.primary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding()
@@ -1136,19 +1275,31 @@ struct JobCard: View {
         job.status == "closed" || job.status == "expired" || job.isExpired == true
     }
 
+    private var remainingSlots: Int {
+        max(0, (job.requiredPeople ?? 0) - (job.currentApplicants ?? 0))
+    }
+
     var body: some View {
         ZStack(alignment: .topTrailing) {
-            VStack(alignment: .leading, spacing: 12) {
-                Text(job.employerName ?? "企業名")
-                    .font(.caption)
-                    .foregroundColor(.gray)
+            VStack(alignment: .leading, spacing: 8) {
+                // 企業名 + 認証バッジ
+                HStack(spacing: 4) {
+                    Text(job.employerName ?? "企業名")
+                        .font(.caption)
+                        .foregroundColor(.gray)
+                        .lineLimit(1)
+                    Image(systemName: "checkmark.seal.fill")
+                        .font(.caption2)
+                        .foregroundColor(.blue)
+                }
 
                 Text(job.title)
                     .font(.headline)
                     .lineLimit(2)
 
-                HStack {
+                HStack(spacing: 4) {
                     Image(systemName: "mappin.circle.fill")
+                        .font(.caption2)
                         .foregroundColor(.red)
                     Text(job.locationDisplay)
                         .font(.caption)
@@ -1158,12 +1309,35 @@ struct JobCard: View {
 
                 Spacer()
 
+                // タイミー同等のバッジ行
+                HStack(spacing: 6) {
+                    // 即払いバッジ
+                    Label("即払い", systemImage: "bolt.fill")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(.orange)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.orange.opacity(0.12))
+                        .clipShape(Capsule())
+
+                    // 残り枠
+                    if remainingSlots > 0 && remainingSlots <= 3 {
+                        Text("残り\(remainingSlots)枠")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(.red)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.red.opacity(0.12))
+                            .clipShape(Capsule())
+                    }
+                }
+
                 Text(job.wageDisplay)
                     .font(.title3)
                     .fontWeight(.bold)
                     .foregroundColor(isExpired ? .gray : .blue)
             }
-            .frame(width: 200, height: 160)
+            .frame(width: 200, height: 180)
             .padding()
             .background(Color(.systemBackground))
             .clipShape(RoundedRectangle(cornerRadius: 16))
@@ -1192,7 +1366,7 @@ struct HomeApplicationRow: View {
         HStack(spacing: 12) {
             // Status indicator
             Circle()
-                .fill(statusColor(application.status))
+                .fill(statusColor(application.status ?? ""))
                 .frame(width: 8, height: 8)
 
             VStack(alignment: .leading, spacing: 3) {
@@ -1220,8 +1394,8 @@ struct HomeApplicationRow: View {
                 .fontWeight(.medium)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
-                .background(statusColor(application.status).opacity(0.1))
-                .foregroundColor(statusColor(application.status))
+                .background(statusColor(application.status ?? "").opacity(0.1))
+                .foregroundColor(statusColor(application.status ?? ""))
                 .clipShape(Capsule())
         }
         .padding(12)

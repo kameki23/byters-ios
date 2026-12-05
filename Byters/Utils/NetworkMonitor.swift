@@ -33,7 +33,7 @@ class NetworkMonitor: ObservableObject {
 }
 
 struct OfflineBannerModifier: ViewModifier {
-    @StateObject private var networkMonitor = NetworkMonitor.shared
+    @ObservedObject private var networkMonitor = NetworkMonitor.shared
     @State private var showReconnected = false
     @State private var pendingCount = 0
 

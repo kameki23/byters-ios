@@ -120,7 +120,7 @@ struct SecretAdminLoginView: View {
     @EnvironmentObject var appState: AppState
     @Environment(\.dismiss) private var dismiss
 
-    @State private var email = ""
+    @State private var adminId = ""
     @State private var password = ""
     @State private var showPasswordReset = false
     @Binding var isLoading: Bool
@@ -148,18 +148,12 @@ struct SecretAdminLoginView: View {
                 }
 
                 Section("認証情報") {
-                    TextField("メールアドレス", text: $email)
+                    TextField("管理者ID（メールアドレス）", text: $adminId)
                         .textContentType(.emailAddress)
                         .keyboardType(.emailAddress)
                         .autocapitalization(.none)
                         .autocorrectionDisabled()
                         .submitLabel(.done)
-
-                    if let emailErr = ValidationHelper.emailError(email) {
-                        Text(emailErr)
-                            .font(.caption)
-                            .foregroundColor(.orange)
-                    }
 
                     SecureField("パスワード", text: $password)
                         .textContentType(.password)
@@ -201,7 +195,7 @@ struct SecretAdminLoginView: View {
                             }
                         }
                     }
-                    .disabled(!ValidationHelper.isValidEmail(email) || !ValidationHelper.isValidPassword(password) || isLoading)
+                    .disabled(adminId.trimmingCharacters(in: .whitespaces).isEmpty || password.isEmpty || isLoading)
                 }
 
                 Section {
@@ -235,16 +229,23 @@ struct SecretAdminLoginView: View {
 
         Task {
             do {
-                let response = try await APIClient.shared.adminLogin(email: email, password: password)
+                let response = try await APIClient.shared.adminLogin(adminId: adminId, password: password)
 
                 await MainActor.run {
-                    KeychainHelper.save(key: "auth_token", value: response.accessToken)
+                    guard let token = response.resolvedToken, !token.isEmpty else {
+                        errorMessage = "認証トークンが取得できませんでした"
+                        isLoading = false
+                        return
+                    }
+                    KeychainHelper.save(key: "auth_token", value: token)
                     APIClient.shared.invalidateTokenCache()
                     KeychainHelper.save(key: "is_admin", value: "true")
                     authManager.setActiveUserType(.admin)
-                    authManager.currentUser = response.user
+                    if let user = response.user {
+                        authManager.currentUser = user
+                        authManager.cacheCurrentUser()
+                    }
                     authManager.isAuthenticated = true
-                    authManager.cacheCurrentUser()
                     authManager.markLoginSuccess()
                     appState.onLoginSuccess(userType: .admin)
                     isLoading = false
@@ -466,18 +467,17 @@ struct SocialLoginView: View {
                     startNativeAuth(provider: .google)
                 }) {
                     HStack(spacing: 12) {
-                        ZStack {
-                            Circle()
-                                .fill(Color.white)
-                                .frame(width: 28, height: 28)
-                            Text("G")
-                                .font(.system(size: 18, weight: .bold))
-                                .foregroundColor(.red)
-                        }
+                        Text("G")
+                            .font(.system(size: 18, weight: .bold))
+                            .foregroundColor(Color(red: 0.26, green: 0.52, blue: 0.96))
+                            .frame(width: 28, height: 28)
+                            .background(Color.white)
+                            .clipShape(Circle())
+                            .overlay(Circle().stroke(Color.gray.opacity(0.25), lineWidth: 1))
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Googleで続ける")
                                 .fontWeight(.semibold)
-                            Text("Googleアカウントでログイン")
+                            Text("Googleアカウントで登録")
                                 .font(.caption)
                                 .opacity(0.7)
                         }
@@ -493,7 +493,7 @@ struct SocialLoginView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 12))
                     .overlay(
                         RoundedRectangle(cornerRadius: 12)
-                            .stroke(Color.gray.opacity(0.3), lineWidth: 1)
+                            .stroke(Color.gray.opacity(0.4), lineWidth: 1)
                     )
                 }
                 .accessibilityLabel("Googleでログイン")
@@ -614,18 +614,32 @@ struct SocialLoginView: View {
     // MARK: - 共通ログイン完了処理
 
     private func completeLogin(with loginResponse: LoginResponse, provider: SocialAuthProvider) {
-        KeychainHelper.save(key: "auth_token", value: loginResponse.accessToken)
+        guard let token = loginResponse.resolvedToken, !token.isEmpty else {
+            isLoading = false
+            showError("認証トークンが取得できませんでした。再度お試しください。")
+            return
+        }
+        KeychainHelper.save(key: "auth_token", value: token)
         APIClient.shared.invalidateTokenCache()
         authManager.markAsSocialLogin()
         authManager.setActiveUserType(selectedUserType)
         UserDefaults.standard.set(selectedUserType.rawValue, forKey: "cached_user_type")
-        authManager.currentUser = loginResponse.user
+        if let user = loginResponse.user {
+            authManager.currentUser = user
+            authManager.cacheCurrentUser()
+        }
         authManager.isAuthenticated = true
-        authManager.cacheCurrentUser()
         authManager.markLoginSuccess()
         AnalyticsService.shared.track(AnalyticsService.eventLoginSuccess, properties: ["provider": provider.rawValue])
         appState.onLoginSuccess(userType: selectedUserType)
         isLoading = false
+
+        // ユーザー情報がない場合はバックグラウンドで取得
+        if loginResponse.user == nil {
+            Task {
+                await authManager.checkAuthStatus()
+            }
+        }
     }
 
     /// エラーメッセージを表示し、5秒後に自動消去する
@@ -660,6 +674,14 @@ struct SocialLoginView: View {
                     result = try await SocialAuthService.shared.signInWithGoogle(presentingVC: vc)
 
                 case .line:
+                    // LINE SDK が正しくセットアップされているか事前確認
+                    guard SocialAuthService.isLineConfigured else {
+                        isLoading = false
+                        showError("LINEログインのセットアップに問題があります。しばらくしてからもう一度お試しください。")
+                        return
+                    }
+                    // setupSDKsを未実行の場合に備えて再実行（冪等）
+                    SocialAuthService.shared.setupSDKs()
                     guard let vc = getPresentingViewController() else {
                         isLoading = false
                         showError("画面の取得に失敗しました")
@@ -1066,6 +1088,21 @@ class WebAuthContextProvider: NSObject, ASWebAuthenticationPresentationContextPr
     static let shared = WebAuthContextProvider()
 
     func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+        // 1. keyWindowを優先（最も信頼できる）
+        if let keyWindow = UIApplication.shared.connectedScenes
+            .compactMap({ $0 as? UIWindowScene })
+            .flatMap({ $0.windows })
+            .first(where: { $0.isKeyWindow }) {
+            return keyWindow
+        }
+        // 2. 任意のactiveシーンの最初のwindow
+        if let scene = UIApplication.shared.connectedScenes
+            .compactMap({ $0 as? UIWindowScene })
+            .first(where: { $0.activationState == .foregroundActive }),
+           let window = scene.windows.first {
+            return window
+        }
+        // 3. 最後の手段：任意のwindow
         guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
               let window = scene.windows.first else {
             return UIWindow()

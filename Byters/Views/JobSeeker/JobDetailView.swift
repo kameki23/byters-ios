@@ -2,6 +2,15 @@ import SwiftUI
 import MapKit
 
 struct JobDetailView: View {
+    /// "2026-12-06" → "12/6(日)"
+    static func friendlyDate(_ s: String?) -> String {
+        guard let s = s else { return "未定" }
+        let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"; f.locale = Locale(identifier: "ja_JP")
+        guard let d = f.date(from: String(s.prefix(10))) else { return s }
+        let o = DateFormatter(); o.locale = Locale(identifier: "ja_JP"); o.dateFormat = "M/d(E)"
+        return o.string(from: d)
+    }
+
     let jobId: String
 
     @EnvironmentObject var authManager: AuthManager
@@ -74,19 +83,15 @@ struct JobDetailView: View {
                                 }
 
                                 Text(job.title)
-                                    .font(.title2)
-                                    .fontWeight(.bold)
+                                    .font(.system(size: 24, weight: .heavy))
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
 
                             Spacer()
 
                             // Favorite Button
                             Button(action: {
-                                let generator = UIImpactFeedbackGenerator(style: .light)
-                                generator.impactOccurred()
-                                Task {
-                                    await viewModel.toggleFavorite()
-                                }
+                                viewModel.toggleFavorite()
                             }) {
                                 Image(systemName: viewModel.isFavorite ? "heart.fill" : "heart")
                                     .font(.title2)
@@ -102,7 +107,7 @@ struct JobDetailView: View {
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack(spacing: 8) {
                                     ForEach(categories, id: \.self) { category in
-                                        Text(category)
+                                        Text(JobCategory.localized(category))
                                             .font(.caption)
                                             .padding(.horizontal, 12)
                                             .padding(.vertical, 6)
@@ -177,7 +182,7 @@ struct JobDetailView: View {
                     // Key Info Cards
                     HStack(spacing: 12) {
                         InfoCard(title: "給与", value: job.wageDisplay, icon: "yensign.circle.fill", color: .green)
-                        InfoCard(title: "勤務日", value: job.workDate ?? "未定", icon: "calendar", color: .blue)
+                        InfoCard(title: "勤務日", value: Self.friendlyDate(job.workDate), icon: "calendar", color: .blue)
                     }
                     .padding(.horizontal)
 
@@ -190,15 +195,15 @@ struct JobDetailView: View {
                     // Location
                     VStack(alignment: .leading, spacing: 12) {
                         Text("勤務地")
-                            .font(.headline)
+                            .font(.system(size: 19, weight: .heavy))
 
                         HStack(alignment: .top) {
                             Image(systemName: "mappin.circle.fill")
                                 .foregroundColor(.red)
 
                             Text(job.locationDisplay)
-                                .font(.subheadline)
-                                .foregroundColor(.gray)
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundColor(.primary)
                         }
 
                         // Embedded Map
@@ -216,11 +221,12 @@ struct JobDetailView: View {
                     // Description
                     VStack(alignment: .leading, spacing: 12) {
                         Text("仕事内容")
-                            .font(.headline)
+                            .font(.system(size: 19, weight: .heavy))
 
                         Text(job.description ?? "詳細情報なし")
-                            .font(.body)
-                            .foregroundColor(.secondary)
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundColor(.primary)
+                            .lineSpacing(5)
                     }
                     .padding(.horizontal)
 
@@ -231,7 +237,7 @@ struct JobDetailView: View {
 
                         VStack(alignment: .leading, spacing: 12) {
                             Text("持ち物・服装")
-                                .font(.headline)
+                                .font(.system(size: 19, weight: .heavy))
 
                             if let dressCode = job.dressCode, !dressCode.isEmpty {
                                 HStack(alignment: .top, spacing: 8) {
@@ -278,7 +284,7 @@ struct JobDetailView: View {
 
                         VStack(alignment: .leading, spacing: 12) {
                             Text("応募条件")
-                                .font(.headline)
+                                .font(.system(size: 19, weight: .heavy))
 
                             Text(requirements)
                                 .font(.body)
@@ -294,7 +300,7 @@ struct JobDetailView: View {
 
                         VStack(alignment: .leading, spacing: 12) {
                             Text("待遇・福利厚生")
-                                .font(.headline)
+                                .font(.system(size: 19, weight: .heavy))
 
                             Text(benefits)
                                 .font(.body)
@@ -313,7 +319,7 @@ struct JobDetailView: View {
                                 Image(systemName: "pencil.and.list.clipboard")
                                     .foregroundColor(.orange)
                                 Text("実績精算")
-                                    .font(.headline)
+                                    .font(.system(size: 19, weight: .heavy))
                             }
                             Text("この求人は実績精算方式です。チェックアウト後、事業者が実績を確認してから交通費・残業代を含めた精算が行われます。")
                                 .font(.subheadline)
@@ -331,7 +337,7 @@ struct JobDetailView: View {
                             Image(systemName: "exclamationmark.shield.fill")
                                 .foregroundColor(.orange)
                             Text("キャンセルポリシー")
-                                .font(.headline)
+                                .font(.system(size: 19, weight: .heavy))
                         }
 
                         VStack(alignment: .leading, spacing: 4) {
@@ -356,7 +362,7 @@ struct JobDetailView: View {
                     VStack(alignment: .leading, spacing: 12) {
                         HStack {
                             Text("レビュー")
-                                .font(.headline)
+                                .font(.system(size: 19, weight: .heavy))
 
                             if !viewModel.reviews.isEmpty {
                                 Text("(\(viewModel.reviews.count)件)")
@@ -395,15 +401,16 @@ struct JobDetailView: View {
 
                         VStack(alignment: .leading, spacing: 12) {
                             HStack {
-                                Image(systemName: eligibility.eligible ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                                    .foregroundColor(eligibility.eligible ? .green : .orange)
+                                Image(systemName: viewModel.effectiveEligible ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                                    .foregroundColor(viewModel.effectiveEligible ? .green : .orange)
 
-                                Text(eligibility.eligible ? "応募可能" : "応募条件を満たしていません")
+                                Text(viewModel.effectiveEligible ? "応募可能" : "応募条件を満たしていません")
                                     .font(.subheadline)
                                     .fontWeight(.medium)
                             }
 
-                            if let reasons = eligibility.reasons, !reasons.isEmpty {
+                            let reasons = viewModel.effectiveReasons
+                            if !reasons.isEmpty {
                                 VStack(alignment: .leading, spacing: 4) {
                                     ForEach(reasons, id: \.self) { reason in
                                         HStack(alignment: .top, spacing: 6) {
@@ -417,9 +424,17 @@ struct JobDetailView: View {
                                     }
                                 }
                             }
+
+                            if !viewModel.payoutReady {
+                                NavigationLink(destination: BankAccountListView()) {
+                                    Text("銀行口座を登録する")
+                                        .font(.caption)
+                                        .fontWeight(.semibold)
+                                }
+                            }
                         }
                         .padding()
-                        .background(viewModel.eligibility?.eligible == true ? Color.green.opacity(0.1) : Color.orange.opacity(0.1))
+                        .background(viewModel.effectiveEligible ? Color.green.opacity(0.1) : Color.orange.opacity(0.1))
                         .clipShape(RoundedRectangle(cornerRadius: 12))
                         .padding(.horizontal)
                     }
@@ -483,9 +498,11 @@ struct JobDetailView: View {
                             Image(systemName: "flag")
                                 .foregroundColor(.orange)
                         }
+                        .accessibilityLabel("この求人を報告")
                         Button(action: { shareJob() }) {
                             Image(systemName: "square.and.arrow.up")
                         }
+                        .accessibilityLabel("この求人を共有")
                     }
                 }
             }
@@ -496,7 +513,7 @@ struct JobDetailView: View {
         if viewModel.job != nil {
             ApplyButton(
                 isApplied: viewModel.isApplied,
-                isEligible: viewModel.eligibility?.eligible ?? true,
+                isEligible: viewModel.effectiveEligible,
                 isLoading: viewModel.isCheckingEligibility
             ) {
                 handleApplyAction()
@@ -510,8 +527,11 @@ struct JobDetailView: View {
             showPendingReviewBlock = true
             return
         }
-        if viewModel.eligibility?.eligible == false {
-            eligibilityMessage = viewModel.eligibility?.message ?? "応募条件を満たしていません"
+        if !viewModel.effectiveEligible {
+            let reasons = viewModel.effectiveReasons
+            eligibilityMessage = reasons.isEmpty
+                ? (viewModel.eligibility?.message ?? "応募条件を満たしていません")
+                : reasons.joined(separator: "\n")
             showEligibilityError = true
         } else if let user = authManager.currentUser,
                   (user.name == nil || user.name?.isEmpty == true) {
@@ -523,10 +543,31 @@ struct JobDetailView: View {
                     scheduleConflicts = conflicts
                     showScheduleConflict = true
                 } else {
-                    showApplyConfirmation = true
+                    // ワンタップ即応募（タイミー同等）
+                    instantApply()
                 }
             }
         }
+    }
+
+    /// タイミー同等のワンタップ即応募
+    private func instantApply() {
+        guard let jobId = viewModel.job?.id else { return }
+        OptimisticUpdateManager.shared.applyForJob(
+            jobId: jobId,
+            message: nil,
+            onOptimistic: {
+                viewModel.isApplied = true
+            },
+            onConfirmed: {
+                AnalyticsService.shared.track(AnalyticsService.eventJobApplied, properties: ["job_id": jobId])
+            },
+            onFailed: { error in
+                viewModel.isApplied = false
+                eligibilityMessage = error
+                showEligibilityError = true
+            }
+        )
     }
 
     private func detailPerkColor(_ perk: JobPerk) -> Color {
@@ -556,7 +597,7 @@ struct JobDetailView: View {
         guard let job = viewModel.job else { return }
         let shareText = "\(job.title) - Bytersで短期バイトを見つけよう！"
         let webBaseURL = StripeConfig.apiBaseURL.replacingOccurrences(of: "/api", with: "")
-        let url = URL(string: "\(webBaseURL)/jobs/\(jobId)")!
+        guard let url = URL(string: "\(webBaseURL)/jobs/\(jobId)") else { return }
         let activityVC = UIActivityViewController(
             activityItems: [shareText, url],
             applicationActivities: nil
@@ -579,25 +620,45 @@ class JobDetailViewModel: ObservableObject {
     @Published var reviews: [Review] = []
     @Published var eligibility: EligibilityResponse?
     @Published var isCheckingEligibility = false
+    @Published var payoutReady: Bool = true
     @Published var errorMessage: String?
 
     private let api = APIClient.shared
 
     func loadJob(jobId: String) async {
-        isLoading = true
-        do {
-            job = try await api.getJobDetail(jobId: jobId)
-            AnalyticsService.shared.track(AnalyticsService.eventJobViewed, properties: ["job_id": jobId])
-        } catch {
-            errorMessage = "求人情報の読み込みに失敗しました"
+        // プリフェッチ済みキャッシュを即座に表示（体感速度向上）
+        let cacheKey = "job_detail_\(jobId)"
+        if let cached = CacheService.shared.load(Job.self, forKey: cacheKey, ttl: 300) {
+            job = cached
+            isLoading = false
+            // バックグラウンドで最新データに更新
+            Task { [weak self] in
+                if let fresh = try? await self?.api.getJobDetail(jobId: jobId) {
+                    await MainActor.run {
+                        self?.job = fresh
+                        CacheService.shared.save(fresh, forKey: cacheKey)
+                    }
+                }
+            }
+        } else {
+            isLoading = true
+            do {
+                let fetched = try await api.getJobDetail(jobId: jobId)
+                job = fetched
+                CacheService.shared.save(fetched, forKey: cacheKey)
+                AnalyticsService.shared.track(AnalyticsService.eventJobViewed, properties: ["job_id": jobId])
+            } catch {
+                errorMessage = "求人情報の読み込みに失敗しました"
+            }
+            isLoading = false
         }
-        // Load favorite status
-        do {
-            isFavorite = try await api.isFavorite(jobId: jobId)
-        } catch {
-            // Non-critical - default to not favorited
+
+        // Load favorite status in parallel
+        Task { [weak self] in
+            if let fav = try? await self?.api.isFavorite(jobId: jobId) {
+                await MainActor.run { self?.isFavorite = fav }
+            }
         }
-        isLoading = false
     }
 
     func loadReviews(jobId: String) async {
@@ -616,7 +677,20 @@ class JobDetailViewModel: ObservableObject {
             errorMessage = "応募資格の確認に失敗しました"
             eligibility = nil
         }
+        // 報酬受取（銀行口座 or Stripe Connect）の状況はサーバの eligibility が
+        // 判定して返すため、それを正とする。
+        payoutReady = eligibility?.payoutReady ?? true
         isCheckingEligibility = false
+    }
+
+    /// サーバの eligibility を正とする（プロフィール＋支払い方法まで含めて判定済み）。
+    var effectiveEligible: Bool {
+        eligibility?.eligible ?? true
+    }
+
+    /// 応募できない理由（サーバが返す reasons。支払い方法の不足も含む）
+    var effectiveReasons: [String] {
+        eligibility?.reasons ?? []
     }
 
     func checkScheduleConflicts() async -> [ScheduleConflict] {
@@ -668,21 +742,16 @@ class JobDetailViewModel: ObservableObject {
         }
     }
 
-    func toggleFavorite() async {
+    func toggleFavorite() {
         guard let jobId = job?.id else { return }
-        let wasAdding = !isFavorite
-        do {
-            if isFavorite {
-                _ = try await api.removeFavoriteJob(jobId: jobId)
-            } else {
-                _ = try await api.addFavoriteJob(jobId: jobId)
-            }
-            isFavorite.toggle()
-            if wasAdding {
+        OptimisticUpdateManager.shared.toggleFavorite(
+            jobId: jobId,
+            currentState: isFavorite
+        ) { [self] newState in
+            isFavorite = newState
+            if newState {
                 AnalyticsService.shared.track(AnalyticsService.eventJobFavorited, properties: ["job_id": jobId])
             }
-        } catch {
-            errorMessage = "お気に入りの更新に失敗しました"
         }
     }
 }
@@ -696,22 +765,26 @@ struct InfoCard: View {
     let color: Color
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Image(systemName: icon)
-                .foregroundColor(color)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundColor(color)
+                Text(title)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(.secondary)
+            }
 
             Text(value)
-                .font(.headline)
+                .font(.system(size: 19, weight: .heavy))
+                .foregroundColor(.primary)
                 .lineLimit(1)
-
-            Text(title)
-                .font(.caption)
-                .foregroundColor(.gray)
+                .minimumScaleFactor(0.7)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding()
-        .background(Color.gray.opacity(0.05))
-        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .padding(14)
+        .background(Color(.secondarySystemBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 14))
     }
 }
 
@@ -729,11 +802,10 @@ struct ApplyButton: View {
                         .progressViewStyle(CircularProgressViewStyle(tint: .white))
                 } else {
                     Text(buttonText)
-                        .font(.headline)
+                        .font(.system(size: 18, weight: .heavy))
                 }
             }
-            .frame(maxWidth: .infinity)
-            .padding()
+            .frame(maxWidth: .infinity, minHeight: 56)
             .background(buttonColor)
             .foregroundColor(.white)
             .clipShape(RoundedRectangle(cornerRadius: 16))
@@ -850,7 +922,7 @@ struct ApplySheetView: View {
         NavigationStack {
             VStack(spacing: 24) {
                 Text("応募メッセージ（任意）")
-                    .font(.headline)
+                    .font(.system(size: 19, weight: .heavy))
                     .frame(maxWidth: .infinity, alignment: .leading)
 
                 TextEditor(text: $message)
@@ -884,6 +956,7 @@ struct ApplySheetView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 12))
                 }
                 .disabled(isLoading)
+                .accessibilityLabel("この求人に応募する")
             }
             .padding()
             .navigationTitle("応募確認")
@@ -1060,9 +1133,9 @@ struct JobDetailAlertsModifier: ViewModifier {
                 Text(eligibilityMessage)
             }
             .alert("プロフィールを完成させてください", isPresented: $showProfileIncompleteAlert) {
-                Button("OK", role: .cancel) {}
+                Button("OK") {}
             } message: {
-                Text("求人に応募するには、マイページからお名前を登録してください。")
+                Text("求人に応募するには、マイページのプロフィール編集からお名前を登録してください。\n\n下部の「マイページ」タブ → プロフィール編集 から設定できます。")
             }
             .alert("レビューを先に完了してください", isPresented: $showPendingReviewBlock) {
                 Button("レビューを書く") {

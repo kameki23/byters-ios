@@ -542,6 +542,7 @@ struct AdminUserDetailView: View {
     var onUpdate: (() -> Void)?
     @State private var showBanConfirm = false
     @State private var showBanReasonSheet = false
+    @State private var showUnbanConfirm = false
     @State private var showDeleteConfirm = false
     @State private var banReason = ""
     @State private var isProcessing = false
@@ -594,7 +595,7 @@ struct AdminUserDetailView: View {
             Section {
                 if user.isBanned == true {
                     Button("利用停止を解除") {
-                        Task { await unbanUser() }
+                        showUnbanConfirm = true
                     }
                     .foregroundColor(.green)
                 } else {
@@ -612,6 +613,12 @@ struct AdminUserDetailView: View {
         }
         .navigationTitle("ユーザー詳細")
         .navigationBarTitleDisplayMode(.inline)
+        .confirmationDialog("このユーザーの利用停止を解除しますか？", isPresented: $showUnbanConfirm) {
+            Button("解除する") {
+                Task { await unbanUser() }
+            }
+            Button("キャンセル", role: .cancel) {}
+        }
         .sheet(isPresented: $showBanReasonSheet) {
             NavigationStack {
                 Form {
@@ -1137,6 +1144,8 @@ struct AdminWithdrawalsContent: View {
     @State private var showRejectSheet = false
     @State private var rejectReason = ""
     @State private var rejectTargetId: String?
+    @State private var showApproveConfirm = false
+    @State private var approveTarget: AdminWithdrawalRequest?
 
     var body: some View {
         VStack {
@@ -1162,7 +1171,10 @@ struct AdminWithdrawalsContent: View {
                 List(viewModel.withdrawals) { withdrawal in
                     AdminWithdrawalRow(
                         withdrawal: withdrawal,
-                        onApprove: { Task { await viewModel.approve(id: withdrawal.id) } },
+                        onApprove: {
+                            approveTarget = withdrawal
+                            showApproveConfirm = true
+                        },
                         onReject: {
                             rejectTargetId = withdrawal.id
                             rejectReason = ""
@@ -1210,6 +1222,22 @@ struct AdminWithdrawalsContent: View {
                 }
             }
             .presentationDetents([.medium])
+        }
+        .confirmationDialog(
+            "出金を承認しますか？",
+            isPresented: $showApproveConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("承認する（送金を実行）", role: .destructive) {
+                if let target = approveTarget {
+                    Task { await viewModel.approve(id: target.id) }
+                }
+            }
+            Button("キャンセル", role: .cancel) {}
+        } message: {
+            if let target = approveTarget {
+                Text("金額: ¥\(target.amount.formatted())\nユーザー: \(target.userName ?? "不明")\nこの操作は取り消せません。")
+            }
         }
     }
 }
@@ -1468,9 +1496,9 @@ class AdminIdentityVerificationsViewModel: ObservableObject {
         do {
             _ = try await api.approveIdentityVerification(verificationId: id)
             // ユーザーに承認通知を送信
-            if let verification = verifications.first(where: { $0.id == id }) {
+            if let verification = verifications.first(where: { $0.id == id }), let uid = verification.userId {
                 await sendUserNotification(
-                    userId: verification.userId,
+                    userId: uid,
                     title: "本人確認が承認されました",
                     message: "本人確認が完了しました。お仕事への応募が可能です。"
                 )
@@ -1486,9 +1514,9 @@ class AdminIdentityVerificationsViewModel: ObservableObject {
         do {
             _ = try await api.rejectIdentityVerification(verificationId: id, reason: finalReason)
             // ユーザーに却下通知を送信
-            if let verification = verifications.first(where: { $0.id == id }) {
+            if let verification = verifications.first(where: { $0.id == id }), let uid = verification.userId {
                 await sendUserNotification(
-                    userId: verification.userId,
+                    userId: uid,
                     title: "本人確認書類の再提出をお願いします",
                     message: "却下理由: \(finalReason)。内容を確認の上、再提出してください。"
                 )
@@ -1878,12 +1906,16 @@ struct AddBannerSheet: View {
 
 struct AdminFeeSettingsView: View {
     @State private var platformFee = "18"
+    @State private var originalFee = "18"
     @State private var isSaving = false
     @State private var isLoading = true
     @State private var errorMessage: String?
     @State private var successMessage: String?
+    @State private var showSaveConfirm = false
 
     private let api = APIClient.shared
+    private let minFeePercent: Double = 1.0
+    private let maxFeePercent: Double = 50.0
 
     var body: some View {
         Form {
@@ -1893,6 +1925,9 @@ struct AdminFeeSettingsView: View {
                         .keyboardType(.decimalPad)
                     Text("%")
                 }
+                Text("設定可能範囲: \(String(format: "%.0f", minFeePercent))% ～ \(String(format: "%.0f", maxFeePercent))%")
+                    .font(.caption)
+                    .foregroundColor(.gray)
             }
 
             if let error = errorMessage {
@@ -1913,7 +1948,8 @@ struct AdminFeeSettingsView: View {
 
             Section {
                 Button("保存") {
-                    Task { await saveFeeSettings() }
+                    guard validateFee() else { return }
+                    showSaveConfirm = true
                 }
                 .disabled(isSaving || platformFee.isEmpty)
             }
@@ -1927,13 +1963,40 @@ struct AdminFeeSettingsView: View {
                 ProgressView()
             }
         }
+        .confirmationDialog(
+            "手数料を変更しますか？",
+            isPresented: $showSaveConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("変更を保存", role: .destructive) {
+                Task { await saveFeeSettings() }
+            }
+            Button("キャンセル", role: .cancel) {}
+        } message: {
+            Text("\(originalFee)% → \(platformFee)%\nこの変更はすべての求人に適用されます。")
+        }
+    }
+
+    private func validateFee() -> Bool {
+        errorMessage = nil
+        guard let feeValue = Double(platformFee) else {
+            errorMessage = "有効な数値を入力してください"
+            return false
+        }
+        guard feeValue >= minFeePercent && feeValue <= maxFeePercent else {
+            errorMessage = "手数料は\(String(format: "%.0f", minFeePercent))%から\(String(format: "%.0f", maxFeePercent))%の間で設定してください"
+            return false
+        }
+        return true
     }
 
     private func loadSettings() async {
         isLoading = true
         do {
             let settings = try await api.getAdminSystemSettings()
-            platformFee = String(format: "%.1f", settings.platformFeePercent)
+            let formatted = String(format: "%.1f", settings.platformFeePercent)
+            platformFee = formatted
+            originalFee = formatted
         } catch {
             errorMessage = "設定の読み込みに失敗しました"
         }
@@ -1952,10 +2015,12 @@ struct AdminFeeSettingsView: View {
         }
 
         do {
+            // PUT /admin/system-settings は camelCase のキーのみ受け付ける（snake_case は無視され保存されない）
             _ = try await api.updateAdminSystemSettings(settings: [
-                "platform_fee_percent": feeValue
+                "platformFeePercent": feeValue
             ])
             successMessage = "保存しました"
+            originalFee = platformFee
         } catch {
             errorMessage = "保存に失敗しました"
         }
@@ -2065,11 +2130,30 @@ struct AdminWithdrawalSettingsView: View {
             return
         }
 
+        // 範囲検証: 最小額 < 最大額
+        guard minValue < maxValue else {
+            errorMessage = "最小出金額は最大出金額より小さく設定してください"
+            isSaving = false
+            return
+        }
+        // 妥当性検証: マイナス値禁止
+        guard minValue > 0 && maxValue > 0 && feeValue >= 0 else {
+            errorMessage = "金額にはプラスの値を設定してください"
+            isSaving = false
+            return
+        }
+        // 手数料が最小額を超えないこと
+        guard feeValue < minValue else {
+            errorMessage = "手数料は最小出金額より小さく設定してください"
+            isSaving = false
+            return
+        }
+
         do {
             _ = try await api.updateAdminSystemSettings(settings: [
-                "min_withdrawal_amount": minValue,
-                "max_withdrawal_amount": maxValue,
-                "withdrawal_fee": feeValue
+                "minWithdrawalAmount": minValue,
+                "maxWithdrawalAmount": maxValue,
+                "withdrawalFee": feeValue
             ])
             successMessage = "保存しました"
         } catch {
@@ -3588,6 +3672,7 @@ struct AdminDataExportView: View {
     @State private var endDate = Date()
     @State private var message: String?
     @State private var isError = false
+    @State private var exportFile: ExportFile?
 
     private let api = APIClient.shared
 
@@ -3651,6 +3736,9 @@ struct AdminDataExportView: View {
         }
         .navigationTitle("データエクスポート")
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(item: $exportFile) { file in
+            ShareSheet(items: [file.url])
+        }
     }
 
     private func exportUsers() async {
@@ -3661,7 +3749,7 @@ struct AdminDataExportView: View {
             let result = try await api.exportUsersData()
             message = "\(result.recordCount)件のユーザーデータをエクスポートしました"
             isError = false
-            openDownloadUrl(result.downloadUrl)
+            presentExport(result, prefix: "users")
         } catch {
             message = "エクスポートに失敗しました"
             isError = true
@@ -3677,7 +3765,7 @@ struct AdminDataExportView: View {
             let result = try await api.exportJobsData()
             message = "\(result.recordCount)件の求人データをエクスポートしました"
             isError = false
-            openDownloadUrl(result.downloadUrl)
+            presentExport(result, prefix: "jobs")
         } catch {
             message = "エクスポートに失敗しました"
             isError = true
@@ -3699,12 +3787,26 @@ struct AdminDataExportView: View {
             )
             message = "\(result.recordCount)件の取引データをエクスポートしました"
             isError = false
-            openDownloadUrl(result.downloadUrl)
+            presentExport(result, prefix: "transactions")
         } catch {
             message = "エクスポートに失敗しました"
             isError = true
         }
         isExportingTransactions = false
+    }
+
+    private func presentExport(_ result: DataExportResponse, prefix: String) {
+        let stamp = Int(Date().timeIntervalSince1970)
+        if let url = result.writeCSVFile(named: "\(prefix)_\(stamp).csv") {
+            exportFile = ExportFile(url: url)
+        } else {
+            openDownloadUrl(result.downloadUrl)
+        }
+    }
+
+    struct ExportFile: Identifiable {
+        let id = UUID()
+        let url: URL
     }
 
     private func openDownloadUrl(_ urlString: String?) {
@@ -4307,8 +4409,8 @@ struct AdminPlatformWithdrawalView: View {
                                 .font(.caption)
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4)
-                                .background(withdrawalStatusColor(withdrawal.status).opacity(0.1))
-                                .foregroundColor(withdrawalStatusColor(withdrawal.status))
+                                .background(withdrawalStatusColor(withdrawal.status ?? "pending").opacity(0.1))
+                                .foregroundColor(withdrawalStatusColor(withdrawal.status ?? "pending"))
                                 .clipShape(Capsule())
                         }
                     }

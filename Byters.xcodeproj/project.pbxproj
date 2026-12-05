@@ -44,6 +44,7 @@
 		AE000001234567890000009 /* LineSDK in Frameworks */ = {isa = PBXBuildFile; productRef = AE000001234567890000010 /* LineSDK */; };
 		B000000000000000000000041 /* WebSocketManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = C000000000000000000000042 /* WebSocketManager.swift */; };
 		B000000000000000000000043 /* OfflineQueueManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = C000000000000000000000044 /* OfflineQueueManager.swift */; };
+		A200000OPTIM00000000002 /* OptimisticUpdateManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200000OPTIM00000000001 /* OptimisticUpdateManager.swift */; };
 		B000000000000000000000045 /* GeofenceManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = C000000000000000000000046 /* GeofenceManager.swift */; };
 		B000000000000000000000047 /* KYCStatusTracker.swift in Sources */ = {isa = PBXBuildFile; fileRef = C000000000000000000000048 /* KYCStatusTracker.swift */; };
 		B000000000000000000000049 /* SearchHistoryManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = C000000000000000000000050 /* SearchHistoryManager.swift */; };
@@ -112,6 +113,7 @@
 		A3000001234567890000001 /* Byters.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Byters.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		C000000000000000000000042 /* WebSocketManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebSocketManager.swift; sourceTree = "<group>"; };
 		C000000000000000000000044 /* OfflineQueueManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OfflineQueueManager.swift; sourceTree = "<group>"; };
+		A200000OPTIM00000000001 /* OptimisticUpdateManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OptimisticUpdateManager.swift; sourceTree = "<group>"; };
 		C000000000000000000000046 /* GeofenceManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GeofenceManager.swift; sourceTree = "<group>"; };
 		C000000000000000000000048 /* KYCStatusTracker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KYCStatusTracker.swift; sourceTree = "<group>"; };
 		C000000000000000000000050 /* SearchHistoryManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchHistoryManager.swift; sourceTree = "<group>"; };
@@ -217,6 +219,7 @@
 			children = (
 				C000000000000000000000042 /* WebSocketManager.swift */,
 				C000000000000000000000044 /* OfflineQueueManager.swift */,
+				A200000OPTIM00000000001 /* OptimisticUpdateManager.swift */,
 				C000000000000000000000046 /* GeofenceManager.swift */,
 				C000000000000000000000048 /* KYCStatusTracker.swift */,
 				C000000000000000000000050 /* SearchHistoryManager.swift */,
@@ -436,6 +439,7 @@
 			files = (
 				B000000000000000000000041 /* WebSocketManager.swift in Sources */,
 				B000000000000000000000043 /* OfflineQueueManager.swift in Sources */,
+				A200000OPTIM00000000002 /* OptimisticUpdateManager.swift in Sources */,
 				B000000000000000000000045 /* GeofenceManager.swift in Sources */,
 				B000000000000000000000047 /* KYCStatusTracker.swift in Sources */,
 				B000000000000000000000049 /* SearchHistoryManager.swift in Sources */,
@@ -628,7 +632,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = Byters/Byters.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 87;
 				DEVELOPMENT_TEAM = 6G59W7Q7K3;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -652,7 +656,7 @@
 				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = "1,2";
+				TARGETED_DEVICE_FAMILY = 1;
 			};
 			name = Debug;
 		};
@@ -663,7 +667,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = Byters/Byters.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 87;
 				DEVELOPMENT_TEAM = 6G59W7Q7K3;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -687,7 +691,7 @@
 				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = "1,2";
+				TARGETED_DEVICE_FAMILY = 1;
 			};
 			name = Release;
 		};

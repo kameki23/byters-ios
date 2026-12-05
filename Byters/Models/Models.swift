@@ -4,9 +4,9 @@ import Foundation
 
 struct User: Codable, Identifiable {
     let id: String
-    let email: String
+    let email: String?
     let name: String?
-    let userType: String
+    let userType: String?
     let phone: String?
     let profileImageUrl: String?
     let isIdentityVerified: Bool?
@@ -20,7 +20,7 @@ struct User: Codable, Identifiable {
     let city: String?
 
     var displayName: String {
-        name ?? email
+        name ?? email ?? "ユーザー"
     }
 
     var identityStatusDisplay: String {
@@ -43,8 +43,20 @@ struct GenericAPIResponse: Codable {
 // MARK: - Auth Responses
 
 struct LoginResponse: Codable {
-    let accessToken: String
-    let user: User
+    let accessToken: String?
+    let user: User?
+    // バックエンドがtokenフィールドで返す場合の対応
+    let token: String?
+
+    var resolvedToken: String? {
+        accessToken ?? token
+    }
+
+    init(accessToken: String, user: User) {
+        self.accessToken = accessToken
+        self.user = user
+        self.token = nil
+    }
 }
 
 struct RegisterResponse: Codable {
@@ -56,7 +68,7 @@ struct RegisterResponse: Codable {
 
 // MARK: - Job
 
-struct Job: Codable, Identifiable {
+struct Job: Codable, Identifiable, Hashable {
     let id: String
     let title: String
     let description: String?
@@ -95,6 +107,9 @@ struct Job: Codable, Identifiable {
     let requiredItems: [String]?
     let requiredBadges: [String]?
     let videoUrl: String?
+    let transportationFee: Int?
+    let cautionNotes: String?
+    let meetingPoint: String?
 
     var resolvedPaymentType: PaymentType {
         PaymentType(rawValue: paymentType ?? "") ?? .auto
@@ -180,7 +195,7 @@ struct Application: Codable, Identifiable {
     let jobId: String
     let applicantId: String
     let employerId: String?
-    let status: String
+    let status: String?
     let jobTitle: String?
     let employerName: String?
     let applicantName: String?
@@ -204,7 +219,7 @@ struct Application: Codable, Identifiable {
     let paymentType: String?
 
     var statusDisplay: String {
-        switch status {
+        switch status ?? "" {
         case "pending": return "審査中"
         case "accepted": return "承認済み"
         case "rejected": return "不採用"
@@ -213,12 +228,12 @@ struct Application: Codable, Identifiable {
         case "confirmed": return "確定"
         case "working": return "勤務中"
         case "paid": return "支払済"
-        default: return status
+        default: return status ?? "不明"
         }
     }
 
     var statusColor: String {
-        switch status {
+        switch status ?? "" {
         case "pending": return "orange"
         case "accepted": return "green"
         case "rejected": return "red"
@@ -230,8 +245,8 @@ struct Application: Codable, Identifiable {
 }
 
 struct ApplicationResponse: Codable {
-    let ok: Bool
-    let applicationId: String
+    let ok: Bool?
+    let applicationId: String?
     let chatRoomId: String?
     let message: String?
 }
@@ -254,28 +269,64 @@ struct Wallet: Codable {
     }
 }
 
+// MARK: - Stripe Connect（報酬受取設定の状況）
+
+struct StripeConnectStatus: Codable {
+    let connected: Bool?
+    let chargesEnabled: Bool?
+    let payoutsEnabled: Bool?
+}
+
 struct Transaction: Codable, Identifiable {
     let id: String
     let type: String
+    let transactionType: String?
     let amount: Int
     let description: String?
     let status: String?
     let createdAt: String?
     let jobTitle: String?
 
+    enum CodingKeys: String, CodingKey {
+        case id, type, transactionType, amount, description, status, createdAt, jobTitle
+    }
+
+    // バックエンドは種別を `type` または `transaction_type` で返し、金額は Int/浮動小数の
+    // どちらもあり得るため、いずれでも壊れないよう寛容にデコードする。
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = (try? c.decode(String.self, forKey: .id)) ?? UUID().uuidString
+        let primaryType = try? c.decode(String.self, forKey: .type)
+        transactionType = try? c.decode(String.self, forKey: .transactionType)
+        type = primaryType ?? transactionType ?? "other"
+        if let i = try? c.decode(Int.self, forKey: .amount) {
+            amount = i
+        } else if let d = try? c.decode(Double.self, forKey: .amount) {
+            amount = Int(d.rounded())
+        } else {
+            amount = 0
+        }
+        description = try? c.decode(String.self, forKey: .description)
+        status = try? c.decode(String.self, forKey: .status)
+        createdAt = try? c.decode(String.self, forKey: .createdAt)
+        jobTitle = try? c.decode(String.self, forKey: .jobTitle)
+    }
+
     var typeDisplay: String {
         switch type {
-        case "earning": return "報酬"
-        case "withdrawal": return "出金"
+        case "earning", "earnings": return "報酬"
+        case "withdrawal", "withdrawal_request": return "出金"
         case "bonus": return "ボーナス"
         case "stripe_connect_received": return "Stripe入金"
         case "refund": return "返金"
+        case "platform_fee": return "手数料"
         default: return type
         }
     }
 
     var isPositive: Bool {
-        type == "earning" || type == "bonus" || type == "refund" || type == "stripe_connect_received"
+        ["earning", "earnings", "bonus", "refund", "stripe_connect_received",
+         "withdrawal_refund", "admin_credit", "manual_settlement"].contains(type)
     }
 }
 
@@ -314,10 +365,11 @@ struct BankAccountCreateRequest: Codable {
 
 struct WithdrawalRequest: Codable, Identifiable {
     let id: String
-    let userId: String
-    let bankAccountId: String
+    // バックエンドのレスポンス形状によっては userId / bankAccountId を含まないため任意にする
+    let userId: String?
+    let bankAccountId: String?
     let amount: Int
-    let status: String
+    let status: String?
     let requestedAt: String?
     let processedAt: String?
     let bankAccountInfo: BankAccount?
@@ -326,10 +378,10 @@ struct WithdrawalRequest: Codable, Identifiable {
         switch status {
         case "pending": return "処理待ち"
         case "processing": return "処理中"
-        case "completed": return "完了"
+        case "completed", "paid": return "完了"
         case "rejected": return "却下"
         case "canceled": return "キャンセル"
-        default: return status
+        default: return status ?? "処理待ち"
         }
     }
 }
@@ -337,6 +389,37 @@ struct WithdrawalRequest: Codable, Identifiable {
 struct WithdrawalCreateRequest: Codable {
     let bankAccountId: String
     let amount: Int
+}
+
+/// GET /wallet/withdrawal-info のレスポンス（手数料の単一ソース）。
+/// 数値は端数を含む可能性があるため Double で受け、表示側で丸める。
+struct WithdrawalInfo: Codable {
+    let withdrawalFee: Int?
+    let feeNotice: String?
+    let minWithdrawalAmount: Int?
+    let canWithdraw: Bool?
+    let hasBankAccount: Bool?
+    let identityVerified: Bool?
+}
+
+/// POST /employer/export/csv のレスポンス（CSV本体をbase64で受け取る）。
+struct CSVExportResponse: Codable {
+    let ok: Bool?
+    let filename: String?
+    let rows: Int?
+    let contentBase64: String?
+}
+
+/// GET /employer/analytics/detailed のレスポンス（プレミアム詳細分析・実データ集計）。
+struct EmployerDetailedAnalytics: Codable {
+    let totalApplications: Int?
+    let totalHires: Int?
+    let hireRate: Int?
+    let completedJobs: Int?
+    let uniqueWorkers: Int?
+    let repeatWorkerRate: Int?
+    let totalSpent: Int?
+    let averageCostPerHire: Int?
 }
 
 // MARK: - Identity Verification
@@ -365,8 +448,11 @@ struct ChatRoom: Codable, Identifiable {
     let id: String
     let jobId: String?
     let applicationId: String?
-    let employerId: String
-    let workerId: String
+    let employerId: String?
+    // バックエンドは worker を `job_seeker_id` として返す（`worker_id` は存在しない）。
+    // どちらのキーでも壊れないよう両方を任意フィールドにする。
+    let workerId: String?
+    let jobSeekerId: String?
     let employerName: String?
     let workerName: String?
     let jobTitle: String?
@@ -375,8 +461,11 @@ struct ChatRoom: Codable, Identifiable {
     let unreadCount: Int?
     let createdAt: String?
 
+    /// worker(求職者)側のID。`worker_id` か `job_seeker_id` のどちらかが入る。
+    var participantWorkerId: String? { workerId ?? jobSeekerId }
+
     func otherPartyName(myUserId: String) -> String {
-        if myUserId == employerId {
+        if let employerId = employerId, myUserId == employerId {
             return workerName ?? "求職者"
         } else {
             return employerName ?? "事業者"
@@ -453,11 +542,11 @@ struct EmployerProfile: Codable, Identifiable {
 // MARK: - Employer Stats
 
 struct EmployerStats: Codable {
-    let activeJobs: Int
-    let totalApplicants: Int
-    let thisMonthHires: Int
-    let averageRating: Double
-    let pendingApplications: Int
+    let activeJobs: Int?
+    let totalApplicants: Int?
+    let thisMonthHires: Int?
+    let averageRating: Double?
+    let pendingApplications: Int?
     let totalEarnings: Int?
 }
 
@@ -510,10 +599,12 @@ struct PaymentMethod: Identifiable {
 extension PaymentMethod: Decodable {
     private enum CodingKeys: String, CodingKey {
         case id, brand, last4, expMonth, expYear, isDefault
-        case cardBrand = "card_brand"
-        case cardLast4 = "card_last4"
-        case cardExpMonth = "card_exp_month"
-        case cardExpYear = "card_exp_year"
+        // keyDecodingStrategy が `card_brand`→`cardBrand` と変換した後のキーに一致させる
+        // （raw値を snake_case にすると変換後キーと一致せず常に空になる）
+        case cardBrand
+        case cardLast4
+        case cardExpMonth
+        case cardExpYear
     }
 
     init(from decoder: Decoder) throws {
@@ -568,10 +659,37 @@ struct AppNotification: Codable, Identifiable {
 
 struct JobCategory: Codable, Identifiable {
     let id: String
-    let name: String
+    let name: String           // 英語名 (e.g. "Restaurant")
+    let label: String?         // 日本語表示名 (e.g. "飲食・フード")
+    let icon: String?          // 絵文字 (e.g. "🍔")
+    let description: String?
+    let displayOrder: Int?
     let slug: String?
-    let iconName: String?
+    let iconName: String?      // SF Symbol fallback
     let jobCount: Int?
+
+    /// 画面に表示する名称。日本語ラベルを優先し、なければ英語名にフォールバック。
+    var displayName: String { label ?? Self.localized(name) }
+
+    /// 既知カテゴリ英語名 → 日本語ラベルの静的マッピング（Job 詳細などラベルが取れない箇所用）。
+    /// バックエンドが新しいカテゴリを追加した場合は英語名がそのまま表示される。
+    static func localized(_ englishName: String) -> String {
+        var key = englishName.trimmingCharacters(in: .whitespaces).lowercased()
+        // サーバーのカテゴリID（例: cat_restaurant）も名前に変換する
+        if key.hasPrefix("cat_") { key = String(key.dropFirst(4)) }
+        switch key {
+        case "restaurant": return "飲食・フード"
+        case "retail": return "販売・接客"
+        case "event": return "イベント・キャンペーン"
+        case "warehouse": return "軽作業・倉庫"
+        case "delivery": return "配送・デリバリー"
+        case "office": return "オフィスワーク"
+        case "cleaning": return "清掃・クリーニング"
+        case "monitor": return "モニター・調査"
+        case "nursing": return "介護・保育"
+        default: return englishName
+        }
+    }
 }
 
 // MARK: - Prefecture
@@ -643,6 +761,21 @@ struct ListResponse<T: Codable>: Codable {
 struct SimpleResponse: Codable {
     let ok: Bool
     let message: String?
+
+    init(ok: Bool, message: String?) {
+        self.ok = ok
+        self.message = message
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        // `ok` is optional in some backend responses (e.g. /media/upload returns {"files":[]})
+        // — treat any HTTP 200 response as success unless explicitly false.
+        ok = (try? c.decodeIfPresent(Bool.self, forKey: .ok)) ?? true
+        message = try? c.decodeIfPresent(String.self, forKey: .message)
+    }
+
+    enum CodingKeys: String, CodingKey { case ok, message }
 }
 
 struct BankAccountsResponse: Codable {
@@ -696,6 +829,8 @@ struct PaymentChargeResponse: Codable {
     let paymentId: String?
     let status: String?
     let message: String?
+    let requiresAction: Bool?
+    let clientSecret: String?
 }
 
 struct InstantPaymentResponse: Codable {
@@ -717,6 +852,8 @@ struct ManualPaymentResponse: Codable {
     let paymentId: String?
     let status: String?
     let message: String?
+    let requiresAction: Bool?
+    let clientSecret: String?
 }
 
 // MARK: - QR Code Response
@@ -746,6 +883,7 @@ struct EligibilityResponse: Codable {
     let reasons: [String]?
     let identityVerified: Bool?
     let profileComplete: Bool?
+    let payoutReady: Bool?
     let message: String?
 }
 
@@ -845,7 +983,8 @@ struct AdminWithdrawalRequest: Codable, Identifiable {
 
 struct AdminIdentityVerification: Codable, Identifiable {
     let id: String
-    let userId: String
+    // 管理者一覧APIは user_id を返さないため任意（必須だと一覧全体のデコードが失敗していた）
+    let userId: String?
     let userName: String?
     let userEmail: String?
     let documentType: String?
@@ -866,7 +1005,8 @@ struct AdminIdentityVerification: Codable, Identifiable {
     var documentTypeDisplay: String {
         switch documentType {
         case "drivers_license": return "運転免許証"
-        case "my_number_card": return "マイナンバーカード"
+        case "my_number_card", "mynumber_card": return "マイナンバーカード"
+        case "special_permanent_resident": return "特別永住者証明書"
         case "passport": return "パスポート"
         case "residence_card": return "在留カード"
         default: return documentType ?? "不明"
@@ -1090,12 +1230,12 @@ struct JobTemplate: Codable, Identifiable {
 
 struct Timesheet: Codable, Identifiable {
     let id: String
-    let applicationId: String
-    let jobId: String
-    let workerId: String
+    let applicationId: String?
+    let jobId: String?
+    let workerId: String?
     let workerName: String?
     let jobTitle: String?
-    let workDate: String
+    let workDate: String?
     let scheduledStart: String?
     let scheduledEnd: String?
     let actualStart: String?
@@ -1427,10 +1567,10 @@ struct JobPostTemplate {
 
 struct TimeModificationRequest: Codable, Identifiable {
     let id: String
-    let applicationId: String
-    let requestType: String
-    let reason: String
-    let status: String
+    let applicationId: String?
+    let requestType: String?
+    let reason: String?
+    let status: String?
     let requestedStartTime: String?
     let requestedEndTime: String?
     let createdAt: String?
@@ -1445,16 +1585,16 @@ struct TimeModificationRequest: Codable, Identifiable {
         case "missed_checkin": return "打刻忘れ（出勤）"
         case "missed_checkout": return "打刻忘れ（退勤）"
         case "employer_shortened": return "事業者都合の短縮"
-        default: return requestType
+        default: return requestType ?? "不明"
         }
     }
 
     var statusDisplay: String {
-        switch status {
+        switch status ?? "" {
         case "pending": return "申請中"
         case "approved": return "承認済み"
         case "rejected": return "却下"
-        default: return status
+        default: return status ?? "不明"
         }
     }
 }
@@ -1807,4 +1947,298 @@ struct JobCancellation: Codable {
 struct JobCancellationRequest: Codable {
     let reason: String
     let notifyWorkers: Bool
+}
+
+// MARK: - Lenient decoding (バックエンドの型ゆれで一覧全体のデコードが失敗しないようにする)
+
+extension KeyedDecodingContainer {
+    /// String / [String] / 数値 のいずれでも文字列として読む（配列は改行で連結）
+    func lenientString(_ key: Key) -> String? {
+        if let s = try? decodeIfPresent(String.self, forKey: key) { return s }
+        if let arr = try? decodeIfPresent([String].self, forKey: key) {
+            let joined = arr.filter { !$0.isEmpty }.joined(separator: "\n")
+            return joined.isEmpty ? nil : joined
+        }
+        if let i = try? decodeIfPresent(Int.self, forKey: key) { return String(i) }
+        if let d = try? decodeIfPresent(Double.self, forKey: key) { return String(d) }
+        return nil
+    }
+
+    /// Int / Double / 数字文字列 のいずれでも Int として読む
+    func lenientInt(_ key: Key) -> Int? {
+        if let i = try? decodeIfPresent(Int.self, forKey: key) { return i }
+        if let d = try? decodeIfPresent(Double.self, forKey: key) { return Int(d.rounded()) }
+        if let s = try? decodeIfPresent(String.self, forKey: key) {
+            return Int(s) ?? Double(s).map { Int($0.rounded()) }
+        }
+        return nil
+    }
+
+    func lenientDouble(_ key: Key) -> Double? {
+        if let d = try? decodeIfPresent(Double.self, forKey: key) { return d }
+        if let s = try? decodeIfPresent(String.self, forKey: key) { return Double(s) }
+        return nil
+    }
+
+    func lenientBool(_ key: Key) -> Bool? {
+        if let b = try? decodeIfPresent(Bool.self, forKey: key) { return b }
+        if let i = try? decodeIfPresent(Int.self, forKey: key) { return i != 0 }
+        if let s = try? decodeIfPresent(String.self, forKey: key) { return ["true", "1", "yes"].contains(s.lowercased()) }
+        return nil
+    }
+
+    /// [String] / 単一 String のいずれでも配列として読む
+    func lenientStringArray(_ key: Key) -> [String]? {
+        if let arr = try? decodeIfPresent([String].self, forKey: key) { return arr }
+        if let s = try? decodeIfPresent(String.self, forKey: key) { return s.isEmpty ? [] : [s] }
+        return nil
+    }
+}
+
+extension Job {
+    // requirements/benefits がバックエンドで配列（[]）として保存される求人があり、
+    // 1件でも混ざると求人一覧([Job])全体のデコードが失敗していたため寛容にデコードする。
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        title = c.lenientString(.title) ?? ""
+        description = c.lenientString(.description)
+        employerId = c.lenientString(.employerId)
+        employerName = c.lenientString(.employerName)
+        location = c.lenientString(.location)
+        prefecture = c.lenientString(.prefecture)
+        city = c.lenientString(.city)
+        address = c.lenientString(.address)
+        hourlyWage = c.lenientInt(.hourlyWage)
+        dailyWage = c.lenientInt(.dailyWage)
+        workDate = c.lenientString(.workDate)
+        workDateEnd = c.lenientString(.workDateEnd)
+        startTime = c.lenientString(.startTime)
+        endTime = c.lenientString(.endTime)
+        requiredPeople = c.lenientInt(.requiredPeople)
+        currentApplicants = c.lenientInt(.currentApplicants)
+        status = c.lenientString(.status)
+        categories = c.lenientStringArray(.categories)
+        requirements = c.lenientString(.requirements)
+        benefits = c.lenientString(.benefits)
+        imageUrl = c.lenientString(.imageUrl)
+        imageUrls = c.lenientStringArray(.imageUrls)
+        latitude = c.lenientDouble(.latitude)
+        longitude = c.lenientDouble(.longitude)
+        createdAt = c.lenientString(.createdAt)
+        isExpired = c.lenientBool(.isExpired)
+        hourlyRate = c.lenientInt(.hourlyRate)
+        workTime = c.lenientString(.workTime)
+        repostedFrom = c.lenientString(.repostedFrom)
+        goodRate = c.lenientInt(.goodRate)
+        reviewCount = c.lenientInt(.reviewCount)
+        employerGoodRate = c.lenientInt(.employerGoodRate)
+        paymentType = c.lenientString(.paymentType)
+        dressCode = c.lenientString(.dressCode)
+        requiredItems = c.lenientStringArray(.requiredItems)
+        requiredBadges = c.lenientStringArray(.requiredBadges)
+        videoUrl = c.lenientString(.videoUrl)
+        transportationFee = c.lenientInt(.transportationFee)
+        cautionNotes = c.lenientString(.cautionNotes)
+        meetingPoint = c.lenientString(.meetingPoint)
+    }
+}
+
+extension AppNotification {
+    private enum LenientKeys: String, CodingKey { case read }
+
+    // 通知が0件のユーザーにはバックエンドが user_id/type/is_read を持たない
+    // "welcome" 通知を返すため、必須項目が欠けても一覧全体が失敗しないようにする。
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let extra = try? decoder.container(keyedBy: LenientKeys.self)
+        id = c.lenientString(.id) ?? UUID().uuidString
+        userId = c.lenientString(.userId) ?? ""
+        type = c.lenientString(.type) ?? "system"
+        title = c.lenientString(.title) ?? ""
+        message = c.lenientString(.message) ?? ""
+        isRead = c.lenientBool(.isRead) ?? extra?.lenientBool(.read) ?? false
+        if let dict = try? c.decodeIfPresent([String: String?].self, forKey: .data) {
+            data = dict.compactMapValues { $0 }
+        } else {
+            data = nil
+        }
+        createdAt = c.lenientString(.createdAt)
+        imageUrl = c.lenientString(.imageUrl)
+    }
+}
+
+extension Review {
+    // 旧形式のレビュー（reviewee_id / rating 欠落など）が混ざっても一覧が失敗しないようにする
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = c.lenientString(.id) ?? UUID().uuidString
+        reviewerId = c.lenientString(.reviewerId) ?? ""
+        revieweeId = c.lenientString(.revieweeId) ?? ""
+        jobId = c.lenientString(.jobId) ?? ""
+        rating = c.lenientInt(.rating) ?? 0
+        comment = c.lenientString(.comment)
+        reviewerName = c.lenientString(.reviewerName)
+        createdAt = c.lenientString(.createdAt)
+    }
+}
+
+extension WithdrawalRequest {
+    private enum LenientKeys: String, CodingKey { case createdAt }
+
+    private struct LenientBankInfo: Decodable {
+        let id: String?
+        let bankName: String?
+        let bankCode: String?
+        let branchName: String?
+        let branchCode: String?
+        let accountType: String?
+        let accountNumber: String?
+        let accountHolderName: String?
+    }
+
+    // 出金履歴の bank_account_info には id が無く、日時は created_at で返るため寛容にデコードする
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let extra = try? decoder.container(keyedBy: LenientKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        userId = c.lenientString(.userId)
+        bankAccountId = c.lenientString(.bankAccountId)
+        amount = c.lenientInt(.amount) ?? 0
+        status = c.lenientString(.status)
+        requestedAt = c.lenientString(.requestedAt) ?? extra?.lenientString(.createdAt)
+        processedAt = c.lenientString(.processedAt)
+        if let info = try? c.decodeIfPresent(LenientBankInfo.self, forKey: .bankAccountInfo) {
+            bankAccountInfo = BankAccount(
+                id: info.id ?? bankAccountId ?? "",
+                bankName: info.bankName ?? "",
+                bankCode: info.bankCode,
+                branchName: info.branchName ?? "",
+                branchCode: info.branchCode,
+                accountType: info.accountType ?? "ordinary",
+                accountNumber: info.accountNumber ?? "",
+                accountHolderName: info.accountHolderName ?? "",
+                isDefault: nil,
+                createdAt: nil
+            )
+        } else {
+            bankAccountInfo = nil
+        }
+    }
+}
+
+extension AdminIdentityVerification {
+    private enum LenientKeys: String, CodingKey { case documentFrontImage, documentBackImage, createdAt }
+
+    // バックエンドは画像を document_front_image / document_back_image で返す（相対パスの場合あり）
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let extra = try? decoder.container(keyedBy: LenientKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        userId = c.lenientString(.userId)
+        userName = c.lenientString(.userName)
+        userEmail = c.lenientString(.userEmail)
+        documentType = c.lenientString(.documentType)
+        status = c.lenientString(.status) ?? "pending"
+        submittedAt = c.lenientString(.submittedAt) ?? extra?.lenientString(.createdAt)
+        func absolute(_ s: String?) -> String? {
+            guard let s, !s.isEmpty else { return nil }
+            if s.hasPrefix("/") {
+                let host = StripeConfig.apiBaseURL.replacingOccurrences(of: "/api", with: "")
+                return host + s
+            }
+            return s
+        }
+        frontImageUrl = absolute(c.lenientString(.frontImageUrl) ?? extra?.lenientString(.documentFrontImage))
+        backImageUrl = absolute(c.lenientString(.backImageUrl) ?? extra?.lenientString(.documentBackImage))
+    }
+}
+
+extension AdminBanner {
+    private enum LenientKeys: String, CodingKey { case status }
+
+    // 広告枠(routes_ads)で作成したバナーは title / is_active を持たない場合があり、
+    // 1件でも混ざると一覧全体のデコードが失敗していたため既定値で補う
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let extra = try? decoder.container(keyedBy: LenientKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        title = c.lenientString(.title) ?? ""
+        imageUrl = c.lenientString(.imageUrl)
+        linkUrl = c.lenientString(.linkUrl)
+        if let active = c.lenientBool(.isActive) {
+            isActive = active
+        } else if let status = extra?.lenientString(.status) {
+            isActive = status == "active"
+        } else {
+            isActive = true
+        }
+        startDate = c.lenientString(.startDate)
+        endDate = c.lenientString(.endDate)
+        position = c.lenientInt(.position)
+        createdAt = c.lenientString(.createdAt)
+    }
+}
+
+extension AdminUser {
+    private enum LenientKeys: String, CodingKey { case status, isVerified, lastActiveAt }
+
+    // 管理者ユーザー一覧APIは is_banned を返さず status("banned" 等) と is_verified を返すため補完する
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let extra = try? decoder.container(keyedBy: LenientKeys.self)
+        let status = extra?.lenientString(.status)
+        id = try c.decode(String.self, forKey: .id)
+        email = c.lenientString(.email) ?? ""
+        name = c.lenientString(.name)
+        userType = c.lenientString(.userType) ?? "unknown"
+        phone = c.lenientString(.phone)
+        isIdentityVerified = c.lenientBool(.isIdentityVerified) ?? extra?.lenientBool(.isVerified)
+        identityVerificationStatus = c.lenientString(.identityVerificationStatus)
+        createdAt = c.lenientString(.createdAt)
+        lastLoginAt = c.lenientString(.lastLoginAt) ?? extra?.lenientString(.lastActiveAt)
+        isActive = c.lenientBool(.isActive) ?? status.map { $0 == "active" }
+        isBanned = c.lenientBool(.isBanned) ?? status.map { $0 == "banned" }
+        totalApplications = c.lenientInt(.totalApplications)
+        totalJobs = c.lenientInt(.totalJobs)
+        walletBalance = c.lenientInt(.walletBalance)
+    }
+}
+
+extension AdminWithdrawalRequest {
+    private enum LenientKeys: String, CodingKey {
+        case createdAt, bankName, branchName, accountType, accountNumber, accountHolder, accountHolderName
+    }
+
+    // /admin/withdrawals は日時を createdAt、口座情報をフラットな bankName/accountNumber 等で返すため補完する
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let extra = try? decoder.container(keyedBy: LenientKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        userId = c.lenientString(.userId) ?? ""
+        userName = c.lenientString(.userName)
+        userEmail = c.lenientString(.userEmail)
+        amount = c.lenientInt(.amount) ?? 0
+        status = c.lenientString(.status) ?? "pending"
+        requestedAt = c.lenientString(.requestedAt) ?? extra?.lenientString(.createdAt)
+        processedAt = c.lenientString(.processedAt)
+        if let nested = try? c.decodeIfPresent(BankAccount.self, forKey: .bankAccountInfo) {
+            bankAccountInfo = nested
+        } else if let bankName = extra?.lenientString(.bankName) {
+            bankAccountInfo = BankAccount(
+                id: "",
+                bankName: bankName,
+                bankCode: nil,
+                branchName: extra?.lenientString(.branchName) ?? "",
+                branchCode: nil,
+                accountType: extra?.lenientString(.accountType) ?? "ordinary",
+                accountNumber: extra?.lenientString(.accountNumber) ?? "",
+                accountHolderName: extra?.lenientString(.accountHolderName) ?? extra?.lenientString(.accountHolder) ?? "",
+                isDefault: nil,
+                createdAt: nil
+            )
+        } else {
+            bankAccountInfo = nil
+        }
+    }
 }

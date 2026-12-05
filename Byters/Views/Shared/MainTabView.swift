@@ -29,7 +29,7 @@ struct MainTabView: View {
 
 struct JobSeekerTabView: View {
     @EnvironmentObject var appState: AppState
-    @StateObject private var notificationManager = NotificationManager.shared
+    @ObservedObject private var notificationManager = NotificationManager.shared
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     var body: some View {
@@ -42,8 +42,12 @@ struct JobSeekerTabView: View {
         }
         .tint(.blue)
         .task {
-            await notificationManager.loadUnreadCount()
-            await notificationManager.loadChatUnreadCount()
+            async let unread: Void = notificationManager.loadUnreadCount()
+            async let chatUnread: Void = notificationManager.loadChatUnreadCount()
+            _ = await (unread, chatUnread)
+        }
+        .onChange(of: appState.selectedTab) { _, newTab in
+            PrefetchManager.shared.prefetchAdjacentTabs(current: newTab)
         }
     }
 
@@ -148,7 +152,7 @@ struct JobSeekerTabView: View {
 
 struct EmployerTabView: View {
     @EnvironmentObject var appState: AppState
-    @StateObject private var notificationManager = NotificationManager.shared
+    @ObservedObject private var notificationManager = NotificationManager.shared
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     var body: some View {
@@ -177,19 +181,23 @@ struct EmployerTabView: View {
                 .tag(AppState.Tab.home)
                 .accessibilityLabel("ダッシュボードタブ")
 
-            EmployerJobsView()
+            NavigationStack {
+                EmployerJobsView()
+            }
                 .tabItem {
                     Label("求人管理", systemImage: "doc.text.fill")
                 }
                 .tag(AppState.Tab.search)
                 .accessibilityLabel("求人管理タブ")
 
-            EmployerApplicationsView()
+            NavigationStack {
+                EmployerApplicationsView()
+            }
                 .tabItem {
-                    Label("応募者", systemImage: "person.2.fill")
+                    Label("応募確認", systemImage: "person.2.fill")
                 }
                 .tag(AppState.Tab.work)
-                .accessibilityLabel("応募者管理タブ")
+                .accessibilityLabel("応募確認タブ")
 
             ChatListView()
                 .tabItem {
@@ -267,7 +275,7 @@ struct EmployerTabView: View {
 
 struct AdminTabView: View {
     @State private var selectedTab = 0
-    @StateObject private var notificationManager = NotificationManager.shared
+    @ObservedObject private var notificationManager = NotificationManager.shared
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     var body: some View {
